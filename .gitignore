@@ -1,0 +1,11 @@
+node_modules/
+dist/
+*.tsbuildinfo
+*.local
+public/pdfjs/
+test-results/
+playwright-report/
+release/
+.wrangler/
+.env
+.env.*

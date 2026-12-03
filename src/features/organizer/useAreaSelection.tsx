@@ -1,0 +1,730 @@
+import { useContext, useEffect, useId, useRef, useState } from 'react';
+import type { RefObject } from 'react';
+import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
+import type { AreaOverlay, AreaPoint, TextOverlay } from '../../pdf/pagePlan';
+import { moveArea, orientArea } from '../../pdf/areaOverlays';
+import { imageTask } from '../../images/imageTask';
+import { captureArea, renderSelectionSource } from '../../images/captureArea';
+import { AreaClipboard } from './AreaClipboard';
+import { ColourPicker } from './ColourPicker';
+import { IconButton } from '../../shared/IconButton';
+
+type Viewport = ReturnType<PDFPageProxy['getViewport']>;
+type Props = {
+  document: PDFDocumentProxy;
+  index: number;
+  rotation: number;
+  viewport: Viewport | null;
+  stage: RefObject<HTMLDivElement | null>;
+  viewer: RefObject<HTMLDivElement | null>;
+  texts: TextOverlay[];
+  areas: AreaOverlay[];
+  redaction?: AreaOverlay;
+  onRedact: (base: AreaOverlay) => void;
+  disabled: boolean;
+  onChange: (areas: AreaOverlay[]) => void;
+  onActivate: () => void;
+};
+type Drag =
+  | { kind: 'rectangle' | 'freehand'; points: AreaPoint[]; id: number }
+  | {
+      kind: 'move';
+      start: AreaPoint;
+      area: AreaOverlay;
+      next: AreaOverlay;
+      id: number;
+    };
+const toView = (viewport: Viewport, p: AreaPoint): AreaPoint => {
+  const [x, y] = viewport.convertToViewportPoint(p.x, p.y);
+  return { x, y };
+};
+function AreaImage({ area }: { area: AreaOverlay }) {
+  const [url, setUrl] = useState('');
+  useEffect(() => {
+    if (!area.image) return;
+    const next = URL.createObjectURL(area.image);
+    setUrl(next);
+    return () => URL.revokeObjectURL(next);
+  }, [area.image]);
+  return url ? (
+    <image
+      href={url}
+      x="0"
+      y={-area.height}
+      width={area.width}
+      height={area.height}
+      transform={`translate(${area.x} ${area.y}) rotate(${area.rotation}) scale(1 -1)`}
+    />
+  ) : null;
+}
+export function useAreaSelection(props: Props) {
+  const { viewport, stage, viewer, areas, onChange, disabled } = props;
+  const latest = useRef(props);
+  latest.current = props;
+  const clipboard = useContext(AreaClipboard);
+  const maskId = `selection-mask-${useId().replace(/:/g, '')}`;
+  const [, refreshClipboard] = useState(0);
+  const [mode, setMode] = useState<'rectangle' | 'freehand' | 'sample' | null>(
+    null,
+  );
+  const [color, setColor] = useState('#ffffff');
+  const [selected, setSelected] = useState<AreaOverlay | null>(null);
+  const [preview, setPreview] = useState<AreaOverlay | null>(null);
+  const [outline, setOutline] = useState<AreaPoint[]>([]);
+  const [confirmRedact, setConfirmRedact] = useState(false);
+  const redactPrompt = useRef<HTMLDialogElement>(null);
+  const keepArea = useRef<HTMLButtonElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const pointer = useRef<{ clientX: number; clientY: number } | null>(null);
+  const drag = useRef<Drag | null>(null);
+  const task = useRef<AbortController | null>(null);
+  const generation = useRef(0);
+  // Saved pieces track Undo/Redo; temporary, uncommitted selections remain local.
+  const committed = useRef(false);
+  useEffect(() => {
+    if (!selected || !committed.current) return;
+    const found = areas.find((a) => a.id === selected.id && a.image);
+    setSelected(found ?? null);
+  }, [areas]);
+  function cancel() {
+    generation.current++;
+    task.current?.abort();
+    task.current = null;
+    drag.current = null;
+    setPreview(null);
+    setOutline([]);
+    setBusy(false);
+  }
+  function clearSelection() {
+    cancel();
+    setSelected(null);
+    setMode(null);
+    committed.current = false;
+  }
+  function activate(next: typeof mode) {
+    cancel();
+    props.onActivate();
+    setSelected(null);
+    committed.current = false;
+    setMode(mode === next ? null : next);
+    setError('');
+    stage.current?.focus({ preventScroll: true });
+  }
+  function point(event: { clientX: number; clientY: number }): AreaPoint {
+    const rect = stage.current!.getBoundingClientRect(),
+      vp = latest.current.viewport!;
+    return {
+      x: Math.max(
+        0,
+        Math.min(vp.width, ((event.clientX - rect.x) * vp.width) / rect.width),
+      ),
+      y: Math.max(
+        0,
+        Math.min(
+          vp.height,
+          ((event.clientY - rect.y) * vp.height) / rect.height,
+        ),
+      ),
+    };
+  }
+  async function capture(points: AreaPoint[], sample?: AreaPoint) {
+    const current = ++generation.current;
+    const controller = new AbortController();
+    task.current?.abort();
+    task.current = controller;
+    setBusy(true);
+    setError('');
+    let source: HTMLCanvasElement | undefined;
+    try {
+      const p = latest.current;
+      source = await renderSelectionSource(
+        p.document,
+        p.index,
+        p.rotation,
+        p.texts,
+        p.areas,
+        controller.signal,
+        p.redaction,
+      );
+      if (sample) {
+        const data = source
+          .getContext('2d')!
+          .getImageData(
+            Math.min(source.width - 1, Math.floor((sample.x * 150) / 72)),
+            Math.min(source.height - 1, Math.floor((sample.y * 150) / 72)),
+            1,
+            1,
+          ).data;
+        if (current === generation.current) {
+          setColor(
+            '#' +
+              Array.from(data.slice(0, 3))
+                .map((v) => v.toString(16).padStart(2, '0'))
+                .join(''),
+          );
+          setMode(null);
+        }
+      } else {
+        const area = await captureArea(source, points, color, p.viewport!);
+        controller.signal.throwIfAborted();
+        if (current === generation.current) {
+          setSelected(area);
+          committed.current = false;
+          setOutline([]);
+        }
+      }
+    } catch (e) {
+      if (!controller.signal.aborted && current === generation.current)
+        setError(
+          e instanceof Error ? e.message : 'Could not capture this area.',
+        );
+    } finally {
+      if (source) {
+        source.width = 0;
+        source.height = 0;
+      }
+      if (current === generation.current) {
+        setBusy(false);
+        task.current = null;
+      }
+    }
+  }
+  function commitMove(original: AreaOverlay, next: AreaOverlay) {
+    if (original.x === next.x && original.y === next.y) return;
+    const current = latest.current.areas.filter((a) => a.id !== original.id);
+    const cover = {
+      ...original,
+      id: crypto.randomUUID(),
+      image: undefined,
+      color,
+    };
+    const floating = latest.current.areas.some(
+      (a) => a.id === original.id && a.image,
+    );
+    onChange(floating ? [...current, next] : [...current, cover, next]);
+    setSelected(next);
+    committed.current = true;
+  }
+  useEffect(() => {
+    const element = redactPrompt.current;
+    if (!confirmRedact || !element) return;
+    const previous = globalThis.document.activeElement;
+    element.showModal(); keepArea.current?.focus();
+    return () => { element.close(); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
+  }, [confirmRedact]);
+  async function redact() {
+    if (!selected || !viewport || disabled || busy) return;
+    setConfirmRedact(false);
+    const current = ++generation.current, controller = new AbortController();
+    task.current?.abort(); task.current = controller; setBusy(true); setError('');
+    let source: HTMLCanvasElement | undefined;
+    try {
+      const p = latest.current;
+      source = await renderSelectionSource(p.document,p.index,p.rotation,p.texts,p.areas,controller.signal,p.redaction);
+      const points = selected.points.map(p => { const v = toView(viewport, p); return { x: v.x * 150/72, y: v.y * 150/72 }; });
+      const bytes = await imageTask({ action: 'redact', bitmap: await createImageBitmap(source), points, color }, controller.signal);
+      const [x,y] = viewport.convertToPdfPoint(0,viewport.height);
+      const base: AreaOverlay = { id: crypto.randomUUID(), image: new Blob([bytes], {type:'image/png'}), color, x,y,
+        width: viewport.width, height: viewport.height, rotation: viewport.rotation,
+        points: [{x:0,y:0},{x:viewport.width,y:0},{x:viewport.width,y:viewport.height},{x:0,y:viewport.height}].map(p=>{const [x,y] = viewport.convertToPdfPoint(p.x,p.y);return {x,y};}) };
+      controller.signal.throwIfAborted();
+      if (current === generation.current) { p.onRedact(base); setSelected(null); setMode(null); committed.current = false; }
+    } catch (e) {
+      if (!controller.signal.aborted && current === generation.current) setError(e instanceof Error ? e.message : 'Could not redact this area. No changes were saved.');
+    } finally {
+      if (source) { source.width = 0; source.height = 0; }
+      if (current === generation.current) { setBusy(false); task.current = null; }
+    }
+  }
+  function erase() {
+    if (!selected || busy || disabled) return;
+    const floating = areas.some(a => a.id === selected.id && a.image);
+    if (floating) {
+      onChange(areas.filter(a => a.id !== selected.id)); setSelected(null); committed.current = false;
+    } else if (!props.redaction) setConfirmRedact(true);
+    else void redact();
+  }
+
+  function copy() {
+    if (!selected?.image || !clipboard) return;
+    clipboard.current = selected;
+    refreshClipboard((value) => value + 1);
+  }
+  function paste() {
+    const copied = clipboard?.current;
+    if (!copied || !viewport || disabled || busy) return;
+    const source = orientArea(copied, viewport.rotation);
+    props.onActivate();
+    cancel();
+    const rect = stage.current!.getBoundingClientRect(),
+      view = viewer.current!.getBoundingClientRect();
+    const left = Math.max(rect.left, view.left),
+      right = Math.min(rect.right, view.right),
+      top = Math.max(rect.top, view.top),
+      bottom = Math.min(rect.bottom, view.bottom);
+    const mouse = pointer.current;
+    const target =
+      mouse &&
+      mouse.clientX >= left &&
+      mouse.clientX <= right &&
+      mouse.clientY >= top &&
+      mouse.clientY <= bottom
+        ? mouse
+        : { clientX: (left + right) / 2, clientY: (top + bottom) / 2 };
+    const p = point(target),
+      visible = source.points.map((p) => toView(viewport, p));
+    const centre = {
+      x:
+        (Math.min(...visible.map((p) => p.x)) +
+          Math.max(...visible.map((p) => p.x))) /
+        2,
+      y:
+        (Math.min(...visible.map((p) => p.y)) +
+          Math.max(...visible.map((p) => p.y))) /
+        2,
+    };
+    const [a, b] = viewport.convertToPdfPoint(p.x, p.y),
+      [c, d] = viewport.convertToPdfPoint(centre.x, centre.y);
+    const next = { ...moveArea(source, a - c, b - d), id: crypto.randomUUID() };
+    onChange([...areas, next]);
+    setSelected(next);
+    committed.current = true;
+    setMode(null);
+    stage.current?.focus({ preventScroll: true });
+  }
+  useEffect(() => {
+    const move = (event: PointerEvent) => {
+      if (event.pointerType === 'mouse')
+        pointer.current = { clientX: event.clientX, clientY: event.clientY };
+    };
+    const leave = () => {
+      pointer.current = null;
+    };
+    globalThis.document.addEventListener('pointermove', move);
+    globalThis.document.addEventListener('mouseleave', leave);
+    window.addEventListener('blur', leave);
+    return () => {
+      globalThis.document.removeEventListener('pointermove', move);
+      globalThis.document.removeEventListener('mouseleave', leave);
+      window.removeEventListener('blur', leave);
+    };
+  }, []);
+  useEffect(
+    () => () => {
+      task.current?.abort();
+      generation.current++;
+    },
+    [],
+  );
+  useEffect(() => {
+    const element = stage.current;
+    if (!element || !viewport) return;
+    const start = (event: PointerEvent) => {
+      if (!mode || disabled || busy || confirmRedact || event.button !== 0 || event.ctrlKey)
+        return;
+      if ((event.target as Element).closest('.area-border, .area-piece'))
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+      const p = point(event);
+      props.onActivate();
+      if (mode === 'sample') {
+        void capture([], p);
+        return;
+      }
+      setSelected(null);
+      committed.current = false;
+      drag.current = { kind: mode, points: [p], id: event.pointerId };
+      setOutline([p]);
+      element.setPointerCapture(event.pointerId);
+    };
+    const move = (event: PointerEvent) => {
+      const current = drag.current;
+      if (!current || event.pointerId !== current.id) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const p = point(event);
+      if (current.kind === 'move') {
+        const [x, y] = viewport.convertToPdfPoint(p.x, p.y),
+          [a, b] = viewport.convertToPdfPoint(current.start.x, current.start.y);
+        current.next = moveArea(current.area, x - a, y - b);
+        setPreview(current.next);
+      } else if (current.kind === 'rectangle') {
+        const first = current.points[0];
+        current.points = [
+          first,
+          { x: p.x, y: first.y },
+          p,
+          { x: first.x, y: p.y },
+        ];
+        setOutline([...current.points]);
+      } else {
+        const last = current.points[current.points.length - 1];
+        if (
+          current.points.length < 4096 &&
+          Math.hypot(p.x - last.x, p.y - last.y) > 1
+        ) {
+          current.points.push(p);
+          setOutline([...current.points]);
+        }
+      }
+    };
+    const end = (event: PointerEvent) => {
+      const current = drag.current;
+      if (!current || event.pointerId !== current.id) return;
+      event.preventDefault();
+      event.stopPropagation();
+      drag.current = null;
+      if (element.hasPointerCapture(event.pointerId))
+        element.releasePointerCapture(event.pointerId);
+      if (event.type === 'pointercancel') {
+        setPreview(null);
+        setOutline([]);
+        return;
+      }
+      if (current.kind === 'move') {
+        commitMove(current.area, current.next);
+        setPreview(null);
+      } else if (current.points.length >= 3) void capture(current.points);
+      else setOutline([]);
+    };
+    element.addEventListener('pointerdown', start, true);
+    element.addEventListener('pointermove', move, true);
+    element.addEventListener('pointerup', end, true);
+    element.addEventListener('pointercancel', end, true);
+    return () => {
+      element.removeEventListener('pointerdown', start, true);
+      element.removeEventListener('pointermove', move, true);
+      element.removeEventListener('pointerup', end, true);
+      element.removeEventListener('pointercancel', end, true);
+    };
+  }, [viewport, mode, disabled, busy, areas, selected, color]);
+  useEffect(() => {
+    const dialog = viewer.current?.closest('dialog');
+    if (!dialog) return;
+    const key = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target.isContentEditable ||
+        disabled ||
+        busy || confirmRedact
+      )
+        return;
+      if (
+        mode === 'rectangle' &&
+        target === stage.current &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        ['Enter', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(
+          event.key,
+        )
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.key === 'Enter') {
+          const current = drag.current;
+          if (current && current.kind === 'rectangle' && current.id === -1) {
+            drag.current = null;
+            void capture(current.points);
+          } else if (viewport) {
+            const first = { x: viewport.width / 4, y: viewport.height / 4 },
+              end = { x: viewport.width / 2, y: viewport.height / 2 };
+            const points = [
+              first,
+              { x: end.x, y: first.y },
+              end,
+              { x: first.x, y: end.y },
+            ];
+            drag.current = { kind: 'rectangle', points, id: -1 };
+            setSelected(null);
+            committed.current = false;
+            setOutline(points);
+          }
+        } else {
+          const current = drag.current;
+          if (current?.kind === 'rectangle' && current.id === -1 && viewport) {
+            const step = event.shiftKey ? 10 : 1,
+              first = current.points[0],
+              end = current.points[2];
+            const x = Math.max(
+              0,
+              Math.min(
+                viewport.width,
+                end.x +
+                  (event.key === 'ArrowLeft'
+                    ? -step
+                    : event.key === 'ArrowRight'
+                      ? step
+                      : 0),
+              ),
+            );
+            const y = Math.max(
+              0,
+              Math.min(
+                viewport.height,
+                end.y +
+                  (event.key === 'ArrowUp'
+                    ? -step
+                    : event.key === 'ArrowDown'
+                      ? step
+                      : 0),
+              ),
+            );
+            current.points = [
+              first,
+              { x, y: first.y },
+              { x, y },
+              { x: first.x, y },
+            ];
+            setOutline([...current.points]);
+          }
+        }
+      } else if (
+        (event.ctrlKey || event.metaKey) &&
+        event.key.toLowerCase() === 'c' &&
+        selected
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        copy();
+      } else if (
+        (event.ctrlKey || event.metaKey) &&
+        event.key.toLowerCase() === 'v' &&
+        clipboard?.current
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        paste();
+      } else if (selected && ['Delete', 'Backspace'].includes(event.key)) {
+        event.preventDefault();
+        event.stopPropagation();
+        erase();
+      } else if (event.key === 'Escape' && (selected || mode || drag.current)) {
+        event.preventDefault();
+        event.stopPropagation();
+        clearSelection();
+      }
+    };
+    dialog.addEventListener('keydown', key);
+    return () => dialog.removeEventListener('keydown', key);
+  });
+  const actual =
+    selected &&
+    (committed.current
+      ? (areas.find((a) => a.id === selected.id) ?? null)
+      : selected);
+  const shown = preview ?? actual;
+  const selectionPoints =
+    outline.length >= 3
+      ? outline
+      : shown && viewport
+        ? shown.points.map((p) => toView(viewport, p))
+        : [];
+  const temporary =
+    preview && selected
+      ? [
+          ...areas.filter((a) => a.id !== selected.id),
+          ...(areas.some((a) => a.id === selected.id && a.image)
+            ? []
+            : [{ ...selected, image: undefined, color }]),
+          preview,
+        ]
+      : areas;
+  const tools = (
+    <fieldset className="editor-control-group">
+      <legend>Selection</legend>
+      <div
+        className="editor-group-content"
+        role="group"
+        aria-label="Visual selection tools"
+      >
+        <IconButton
+          label="Rectangle selection"
+          title="Rectangle selection: drag on the page, or focus the page and press Enter, arrows, Enter"
+          icon="rectangle"
+          aria-pressed={mode === 'rectangle'}
+          disabled={disabled || busy || !viewport}
+          onClick={() => activate('rectangle')}
+        />
+        <IconButton
+          label="Freehand selection"
+          icon="freehand"
+          aria-pressed={mode === 'freehand'}
+          disabled={disabled || busy || !viewport}
+          onClick={() => activate('freehand')}
+        />
+        <ColourPicker
+          value={color}
+          label="Clear colour"
+          disabled={disabled || busy}
+          onChange={setColor}
+        />
+        <IconButton
+          label="Sample clear colour from page"
+          icon="sample"
+          aria-pressed={mode === 'sample'}
+          disabled={disabled || busy || !viewport}
+          onClick={() => activate('sample')}
+        />
+        <IconButton
+          label="Copy selection"
+          icon="copy"
+          disabled={disabled || busy || !actual}
+          onClick={copy}
+        />
+        <IconButton
+          label="Paste selection"
+          icon="paste"
+          disabled={disabled || busy || !clipboard?.current}
+          onClick={paste}
+        />
+      </div>
+    </fieldset>
+  );
+  const layer = viewport && (
+    <svg
+      className={`area-layer ${mode ? 'selecting-area' : ''}`}
+      viewBox={`0 0 ${viewport.width} ${viewport.height}`}
+      aria-label="Visual area edits"
+    >
+      <g transform={`matrix(${viewport.transform.join(' ')})`}>
+        {temporary.map((area) =>
+          area.image ? (
+            <g
+              className="area-piece"
+              key={area.id}
+              style={{ pointerEvents: mode ? 'auto' : 'none' }}
+              onPointerDown={(event) => {
+                if (disabled || busy || event.button !== 0 || event.ctrlKey)
+                  return;
+                event.preventDefault();
+                event.stopPropagation();
+                props.onActivate();
+                setSelected(area);
+                committed.current = true;
+                setMode(null);
+                stage.current?.focus({ preventScroll: true });
+              }}
+            >
+              <AreaImage area={area} />
+            </g>
+          ) : (
+            <polygon
+              key={area.id}
+              points={area.points.map((p) => `${p.x},${p.y}`).join(' ')}
+              fill={area.color}
+            />
+          ),
+        )}
+      </g>
+      {selectionPoints.length >= 3 && (
+        <g aria-hidden="true" pointerEvents="none">
+          <defs>
+            <mask
+              id={maskId}
+              maskUnits="userSpaceOnUse"
+              x="0"
+              y="0"
+              width={viewport.width}
+              height={viewport.height}
+            >
+              <rect
+                width={viewport.width}
+                height={viewport.height}
+                fill="white"
+              />
+              <polygon
+                points={selectionPoints.map((p) => `${p.x},${p.y}`).join(' ')}
+                fill="black"
+              />
+            </mask>
+          </defs>
+          <rect
+            className="selection-outside-shade"
+            width={viewport.width}
+            height={viewport.height}
+            mask={`url(#${maskId})`}
+          />
+        </g>
+      )}
+      {outline.length > 0 && (
+        <polygon
+          className="area-outline"
+          points={outline.map((p) => `${p.x},${p.y}`).join(' ')}
+        />
+      )}
+      {shown && (
+        <polygon
+          className="area-border"
+          role="button"
+          tabIndex={0}
+          aria-label="Move selected area"
+          points={shown.points
+            .map((p) => {
+              const v = toView(viewport, p);
+              return `${v.x},${v.y}`;
+            })
+            .join(' ')}
+          onPointerDown={(event) => {
+            if (
+              disabled ||
+              busy ||
+              event.button !== 0 ||
+              event.ctrlKey ||
+              !actual
+            )
+              return;
+            event.preventDefault();
+            event.stopPropagation();
+            drag.current = {
+              kind: 'move',
+              area: actual,
+              next: actual,
+              start: point(event),
+              id: event.pointerId,
+            };
+            stage.current?.setPointerCapture(event.pointerId);
+          }}
+          onKeyDown={(event) => {
+            if (
+              !actual ||
+              disabled ||
+              busy ||
+              !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(
+                event.key,
+              )
+            )
+              return;
+            event.preventDefault();
+            event.stopPropagation();
+            const step = event.shiftKey ? 10 : 1;
+            const [x, y] = viewport.convertToPdfPoint(
+                event.key === 'ArrowLeft'
+                  ? -step
+                  : event.key === 'ArrowRight'
+                    ? step
+                    : 0,
+                event.key === 'ArrowUp'
+                  ? -step
+                  : event.key === 'ArrowDown'
+                    ? step
+                    : 0,
+              ),
+              [a, b] = viewport.convertToPdfPoint(0, 0);
+            commitMove(actual, moveArea(actual, x - a, y - b));
+          }}
+        />
+      )}
+    </svg>
+  );
+  const prompt = confirmRedact && <dialog ref={redactPrompt} className="save-prompt-dialog" role="alertdialog" aria-labelledby="redact-title" aria-describedby="redact-description"
+    onCancel={event => { event.preventDefault(); event.stopPropagation(); setConfirmRedact(false); }}>
+    <h3 id="redact-title">Redact this area?</h3>
+    <p id="redact-description">This page will become an image at 150 DPI. Selected pixels will be replaced with the clear colour. Exports will contain only the rebuilt page, without its original text, links or vector content. The original file and Undo history remain in memory until cleared.</p>
+    <div className="page-toolbar"><button type="button" className="danger" onClick={() => { void redact(); }}>Redact area</button><button ref={keepArea} type="button" onClick={() => setConfirmRedact(false)}>Cancel redaction</button></div>
+  </dialog>;
+  return { tools, layer, prompt, busy, error, clearSelection, cancel };
+}

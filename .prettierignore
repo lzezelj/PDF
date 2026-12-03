@@ -1,0 +1,14 @@
+node_modules/
+dist/
+package-lock.json
+public/pdfjs/
+test-results/
+playwright-report/
+public/_headers
+public/THIRD_PARTY_NOTICES.txt
+public/impressum/
+public/privacy/
+public/licenses/
+public/404.html
+public/sitemap.xml
+release/
