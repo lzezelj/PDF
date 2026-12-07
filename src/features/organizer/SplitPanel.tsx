@@ -1,3 +1,4 @@
+import { CompressionPanel } from './CompressionPanel';
 import type { PreparedPreviews } from '../../pdf/preparedPreviews';
 import { chooseSave } from '../../files/saveFile';
 import { Skeleton } from '../../shared/Skeleton';
@@ -470,6 +471,15 @@ export function SplitPanel({
         </p>
         {working && <Skeleton label="Preparing PDF downloads" count={2} />}
         {error && <p role="alert">{error}</p>}
+        {downloads.length > 0 && (
+          <button
+            type="button"
+            onClick={reset}
+            aria-label="Close split downloads"
+          >
+            Close
+          </button>
+        )}
         <ul className="pdf-downloads">
           {downloads.map(({ name, url, blob }) => (
             <li key={url}>
@@ -488,6 +498,12 @@ export function SplitPanel({
         selected={activeSelection}
         plan={plan}
         disabled={locked}
+      />
+      <CompressionPanel
+        documents={documents}
+        plan={plan}
+        selected={activeSelection}
+        documentId={documentId}
       />
     </div>
   );

@@ -43,6 +43,9 @@ for (const origin of ['http://127.0.0.1:4173', 'http://127.0.0.1:4174']) {
         );
         await expect(modal).toContainText('visual area selections');
         await expect(modal).toContainText('destination you explicitly select');
+        await expect(modal).toContainText(
+          'Target-size PDF compression runs locally',
+        );
         await expect(modal).toContainText('Redaction affects exported copies');
         await expect(modal).toContainText('Undo history');
         await expect(modal).toContainText(

@@ -165,6 +165,11 @@ export function ImageConversions({
             : ''}
       </p>
       {error && <p role="alert">{error}</p>}
+      {downloads.length > 0 && (
+        <button type="button" onClick={reset} aria-label="Close image exports">
+          Close
+        </button>
+      )}
       <ul className="image-downloads">
         {downloads.map(({ name, url, blob }) => (
           <li key={url}>
