@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, takeDownload } from './fixtures.mjs';
 import { PDFDocument } from 'pdf-lib';
 import { readFile } from 'node:fs/promises';
 import { formatFileSize } from '../../src/shared/formatFileSize.ts';
@@ -16,63 +16,51 @@ async function fixture() {
   };
 }
 
-test('output names are chosen before generation without renaming workspace originals', async ({
+test('direct export actions keep default names and omit in-page filename fields', async ({
   page,
 }) => {
   await page.goto('/');
   await page.locator('#pdf-files').setInputFiles(await fixture());
-  await expect(page.getByRole('button', { name: /^Rename / })).toHaveCount(0);
+  await expect(
+    page.getByLabel('PDF download name', { exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByLabel('Image download name', { exact: true }),
+  ).toHaveCount(0);
+  await expect(page.locator('#page-action')).toHaveCount(0);
+  const download = page.waitForEvent('download');
   await page
-    .getByLabel('PDF download name', { exact: true })
-    .fill('Budget.pdf');
+    .getByRole('button', {
+      name: 'Download selected pages as PDF',
+      exact: true,
+    })
+    .click();
+  expect((await download).suggestedFilename()).toBe('extracted.pdf');
   await page
-    .getByRole('button', { name: 'Generate PDFs', exact: true })
+    .getByRole('button', {
+      name: 'Split selected pages as individual PDFs',
+      exact: true,
+    })
     .click();
   await expect(
-    page.getByRole('link', { name: 'Download Budget.pdf', exact: true }),
+    page.getByRole('link', { name: 'Download page-1.pdf', exact: true }),
   ).toBeVisible();
-  await page
-    .getByLabel('Download name for Budget.pdf', { exact: true })
-    .fill('Final copy.pdf');
-  const downloading = page.waitForEvent('download');
-  await page
-    .getByRole('link', { name: 'Download Final copy.pdf', exact: true })
-    .click();
-  expect((await downloading).suggestedFilename()).toBe('Final copy.pdf');
-  await page.locator('#page-action').selectOption('pages');
-  await page
-    .getByRole('button', { name: 'Generate PDFs', exact: true })
-    .click();
-  await expect(
-    page.getByRole('link', { name: 'Download Budget-page-1.pdf', exact: true }),
-  ).toBeVisible();
-  await expect(page.locator('.source-label')).toHaveText([
-    'original.pdf',
-    'original.pdf',
-    'original.pdf',
-  ]);
   await page.locator('.page-card').first().hover();
   await page
     .getByRole('button', { name: 'Delete page 1', exact: true })
     .click();
   await expect(page.locator('.page-card')).toHaveCount(2);
-  await page
-    .getByLabel('PDF download name', { exact: true })
-    .fill('Edited-final.pdf');
-  const automatic = page.waitForEvent('download');
+  const edited = page.waitForEvent('download');
   await page
     .getByRole('button', { name: 'Download edited PDF', exact: true })
     .click();
-  expect((await automatic).suggestedFilename()).toBe('Edited-final.pdf');
+  expect((await edited).suggestedFilename()).toBe('original (Edited).pdf');
   await page
-    .getByLabel('Image download name', { exact: true })
-    .fill('Pictures');
-  await page
-    .getByRole('button', { name: 'Generate PNG images', exact: true })
+    .getByRole('button', { name: 'Export images', exact: true })
     .click();
   await expect(
     page.getByRole('link', {
-      name: 'Download Pictures-page-1.png',
+      name: 'Download original-page-2.png',
       exact: true,
     }),
   ).toBeVisible();
@@ -96,10 +84,7 @@ test('deletion size comes from serialized PDF bytes and Undo restores the origin
   await page
     .getByRole('button', { name: 'Download edited PDF', exact: true })
     .click();
-  const downloading = page.waitForEvent('download');
-  await page
-    .getByRole('link', { name: 'Download original (Edited).pdf', exact: true })
-    .click();
+  const downloading = takeDownload(page, 'original (Edited).pdf');
   const bytes = await readFile(await (await downloading).path());
   expect((await PDFDocument.load(bytes)).getPageCount()).toBe(2);
   await expect(page.locator('.document-info')).toContainText(

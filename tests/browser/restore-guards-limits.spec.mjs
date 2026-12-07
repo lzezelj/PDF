@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, takeDownload } from './fixtures.mjs';
 import { PDFDocument } from 'pdf-lib';
 
 async function pdfFile(name = 'a.pdf', pages = 2, size) {
@@ -252,7 +252,10 @@ test('shared processing guards block rapid duplicate and overlapping jobs and re
   await page
     .locator('#pdf-files')
     .setInputFiles([await pdfFile(), await pdfFile('b.pdf', 1)]);
-  const pdf = page.getByRole('button', { name: 'Generate PDFs', exact: true });
+  const pdf = page.getByRole('button', {
+    name: 'Download selected pages as PDF',
+    exact: true,
+  });
   await expect(pdf).toBeEnabled();
   await pdf.evaluate((button) => {
     button.click();
@@ -263,15 +266,18 @@ test('shared processing guards block rapid duplicate and overlapping jobs and re
     .toBe(1);
   await expect(page.locator('#pdf-files')).toBeDisabled();
   await expect(
-    page.getByRole('button', { name: 'Generate PNG images', exact: true }),
+    page.getByRole('button', { name: 'Export images', exact: true }),
   ).toBeDisabled();
   await expect(
     page.getByRole('button', { name: 'Merge PDFs', exact: true }),
   ).toBeDisabled();
-  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(
+    page.getByRole('button', { name: 'Cancel', exact: true }),
+  ).toHaveCount(0);
+  await page.evaluate(() => window.__heldJobs.shift()());
   await expect(page.locator('#pdf-files')).toBeEnabled();
   await page
-    .getByRole('button', { name: 'Generate PNG images', exact: true })
+    .getByRole('button', { name: 'Export images', exact: true })
     .click();
   await expect
     .poll(() => page.evaluate(() => window.__jobStarts.length))
@@ -335,12 +341,12 @@ test('page restoration removes its saved redaction and exports the original page
   ).toBeDisabled();
   await editor.getByRole('button', { name: 'Close', exact: true }).click();
   await page
-    .getByRole('button', { name: 'Generate PDFs', exact: true })
+    .getByRole('button', {
+      name: 'Download selected pages as PDF',
+      exact: true,
+    })
     .click();
-  const downloading = page.waitForEvent('download');
-  await page
-    .getByRole('link', { name: 'Download extracted.pdf', exact: true })
-    .click();
+  const downloading = takeDownload(page, 'extracted.pdf');
   const pdf = await PDFDocument.load(
     await readFile(await (await downloading).path()),
   );

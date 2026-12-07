@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './fixtures.mjs';
 import { PDFDocument } from 'pdf-lib';
 import { readFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
@@ -42,6 +42,7 @@ for (const origin of ['http://127.0.0.1:4173', 'http://127.0.0.1:4174']) {
           'does not read clipboard contents in the background',
         );
         await expect(modal).toContainText('visual area selections');
+        await expect(modal).toContainText('destination you explicitly select');
         await expect(modal).toContainText('Redaction affects exported copies');
         await expect(modal).toContainText('Undo history');
         await expect(modal).toContainText(

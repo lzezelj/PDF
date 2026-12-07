@@ -296,3 +296,185 @@ summary:focus-visible {
   font-weight: 400;
   line-height: 1;
 }
+
+.skeleton-loading {
+  display: grid;
+  gap: 0.65rem;
+  min-width: 0;
+  width: 100%;
+  padding: 0.65rem 0;
+}
+.skeleton-shape {
+  display: block;
+  border-radius: 0.45rem;
+  background: linear-gradient(100deg, #252b3b 20%, #344057 45%, #252b3b 70%);
+  background-size: 220% 100%;
+  animation: skeleton-shimmer 1.6s ease-in-out infinite;
+}
+.skeleton-lines .skeleton-shape {
+  height: 0.8rem;
+}
+.skeleton-lines .skeleton-shape:last-child {
+  width: 65%;
+}
+.skeleton-page {
+  height: 100%;
+  max-width: 10rem;
+  padding: 0;
+  min-height: 8rem;
+  margin: auto;
+}
+.skeleton-pages {
+  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+  gap: 0.75rem;
+}
+.skeleton-page .skeleton-shape,
+.skeleton-pages .skeleton-shape {
+  min-height: 10rem;
+}
+.page-image {
+  position: relative;
+}
+.page-skeleton-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  z-index: 1;
+}
+.text-stage > .page-skeleton-overlay {
+  background: var(--ui-surface);
+}
+.export-actions,
+.image-export-actions {
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--ui-border);
+  min-width: 0;
+}
+.export-actions .page-toolbar {
+  margin-top: 0;
+}
+.pdf-downloads,
+.image-downloads {
+  padding-left: 0;
+  list-style: none;
+}
+.image-export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+.image-export-actions > label:first-child {
+  margin: 0;
+}
+.image-export-actions > select {
+  width: auto;
+  min-width: 6rem;
+  margin: 0;
+}
+.image-export-actions > .muted,
+.image-export-actions > ul,
+.image-export-actions > [role='alert'],
+.image-export-actions > [role='status'] {
+  flex-basis: 100%;
+}
+@keyframes skeleton-shimmer {
+  to {
+    background-position: -220% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-shape {
+    animation: none;
+    background: #252b3b;
+  }
+}
+
+.converted-image-preview {
+  position: relative;
+  min-height: 8rem;
+}
+.skeleton-svg {
+  fill: #252b3b;
+  animation: skeleton-opacity 1.6s ease-in-out infinite;
+  pointer-events: none;
+}
+@keyframes skeleton-opacity {
+  50% {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-svg {
+    animation: none;
+  }
+}
+
+.export-actions,
+.image-export-actions {
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  border-top: 1px solid var(--ui-border);
+  border-radius: 0;
+  padding: 1rem 0 0;
+}
+.export-actions > ul:empty,
+.image-export-actions > ul:empty,
+.image-export-actions > [role='status']:empty {
+  display: none;
+}
+.image-export-actions > .muted {
+  margin: 0.25rem 0 0;
+}
+.image-export-actions input[type='color'] {
+  width: 2.5rem;
+  height: 2.5rem;
+  padding: 0.2rem;
+}
+.image-export-actions > label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+}
+
+.download-item a.download-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  padding: 0.6rem 0.85rem;
+  border: 1px solid #607494;
+  border-radius: var(--ui-radius);
+  background: var(--ui-surface);
+  color: var(--ui-ink);
+  font: inherit;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+.download-item a.download-button:hover:not([aria-disabled='true']) {
+  background: var(--ui-accent-soft);
+  border-color: var(--ui-accent);
+  text-decoration: none;
+}
+.download-item a.download-button:focus-visible {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: 3px;
+}
+.download-item a.download-button[aria-disabled='true'] {
+  opacity: 0.55;
+  cursor: wait;
+}
+.save-complete {
+  display: inline-block;
+  margin: 0.5rem 0;
+  padding: 0.35rem 0.65rem;
+  background: var(--ui-accent-soft);
+  color: var(--ui-ink);
+  border-radius: 0.4rem;
+}

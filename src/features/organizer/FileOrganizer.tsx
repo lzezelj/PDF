@@ -1,6 +1,9 @@
+import { createPreparedPreviews } from '../../pdf/preparedPreviews';
+import { useLoadingDelay } from '../../shared/useLoadingDelay';
+import { Skeleton } from '../../shared/Skeleton';
 import { usePdfSizes } from './usePdfSizes';
 import { editedSizeKey } from '../../pdf/editedSizeKey';
-import { documentName, outputFilename } from '../../files/documentName';
+import { documentName } from '../../files/documentName';
 import { DownloadLink } from '../../shared/DownloadLink';
 import { useProcessingGuard } from '../../shared/ProcessingProvider';
 import { ConfirmDialog } from '../../shared/ConfirmDialog';
@@ -33,17 +36,21 @@ type FileIssue = { id: string; name: string; message: string };
 
 export function FileOrganizer() {
   const guard = useProcessingGuard();
+  const [prepared] = useState(createPreparedPreviews);
+  useEffect(() => () => prepared.clear(), [prepared]);
   const [sourcesOpen, setSourcesOpen] = useState(
     () => window.matchMedia('(min-width: 1080px)').matches,
   );
   const importRelease = useRef<(() => void) | null>(null);
-  const [mergeName, setMergeName] = useState('');
-  const [mergeDownloadName, setMergeDownloadName] = useState('merged.pdf');
   const [restoring, setRestoring] = useState<SelectedDocument | null>(null);
   const clipboard = useRef<AreaOverlay | null>(null);
   const previousDocuments = useRef<string[]>([]);
   const [documents, setDocuments] = useState<SelectedDocument[]>([]);
   const pdfSizes = usePdfSizes(documents);
+  useEffect(
+    () => prepared.retain(documents.map((document) => document.file)),
+    [documents, prepared],
+  );
   const [history, setHistory] = useState(() => createHistory(emptyWorkspace));
   const plan = reconcileWorkspace(history.present, documents);
   const edits = plan.edits;
@@ -74,6 +81,7 @@ export function FileOrganizer() {
     if (issues.length) setSourcesOpen(true);
   }, [issues.length]);
   const [checking, setChecking] = useState(false);
+  const slowImport = useLoadingDelay(checking);
   const [status, setStatus] = useState('No documents selected.');
   const busy = useRef(false);
   const generation = useRef(0);
@@ -87,10 +95,21 @@ export function FileOrganizer() {
     },
     [],
   );
-  const { merge, reset, merging, download, error } = useMerge();
+  const { merge, reset, merging, download, error, blob } = useMerge();
 
   async function addFiles(files: File[]) {
-    if (busy.current || merging || files.length === 0) return;
+    if (!files.length) return;
+    if (busy.current || merging || guard.isBusy()) {
+      setIssues([
+        {
+          id: crypto.randomUUID(),
+          name: 'Upload busy',
+          message:
+            'Wait for the current operation to finish before adding more files.',
+        },
+      ]);
+      return;
+    }
     const release = guard.tryStart();
     if (!release) return;
     importRelease.current = release;
@@ -105,6 +124,7 @@ export function FileOrganizer() {
     const controller = new AbortController();
     inspection.current = controller;
 
+    let thumbnailBudget = 6;
     let totalPdfBytes = documents
       .filter((document) => (document.kind ?? 'pdf') === 'pdf')
       .reduce(
@@ -123,7 +143,10 @@ export function FileOrganizer() {
           const result = await inspectFile(file, controller.signal);
           if (result.error || !result.pages)
             throw new Error(result.error ?? 'This PDF is unreadable.');
+          await prepared.prepare(file, thumbnailBudget, controller.signal);
+          controller.signal.throwIfAborted();
           accepted.push({ id, file, pages: result.pages, kind });
+          thumbnailBudget = Math.max(0, thumbnailBudget - result.pages);
           totalPdfBytes += file.size;
         } else {
           const bytes = await imageTask(
@@ -133,6 +156,13 @@ export function FileOrganizer() {
           const workingFile = new File([bytes], file.name, {
             type: 'application/pdf',
           });
+          await prepared.prepare(
+            workingFile,
+            thumbnailBudget,
+            controller.signal,
+          );
+          controller.signal.throwIfAborted();
+          thumbnailBudget = Math.max(0, thumbnailBudget - 1);
           accepted.push({
             id,
             file: workingFile,
@@ -193,6 +223,8 @@ export function FileOrganizer() {
     busy.current = true;
     setChecking(true);
     reset();
+    const controller = new AbortController();
+    inspection.current = controller;
     try {
       const bytes = await new Promise<Uint8Array<ArrayBuffer>>(
         (resolve, reject) => {
@@ -201,8 +233,6 @@ export function FileOrganizer() {
             { type: 'module' },
           );
           blankWorker.current = worker;
-          const controller = new AbortController();
-          inspection.current = controller;
           controller.signal.addEventListener(
             'abort',
             () => {
@@ -251,6 +281,8 @@ export function FileOrganizer() {
       const nextDocuments = documents.map((document) =>
         document.id === source.id ? nextSource : document,
       );
+      await prepared.prepare(nextSource.file, 6, controller.signal);
+      if (currentGeneration !== generation.current) return;
       const nextHistory = (() => {
         const previous = history;
         const hidden = (value: typeof plan) => {
@@ -322,6 +354,7 @@ export function FileOrganizer() {
   function clearAll() {
     blankWorker.current?.terminate();
     blankWorker.current = null;
+    prepared.clear();
     pdfSizes.clear();
     clipboard.current = null;
     inspection.current?.abort();
@@ -365,6 +398,17 @@ export function FileOrganizer() {
             onDragOver={(event) => event.preventDefault()}
             onDrop={(event) => {
               event.preventDefault();
+              if (!event.dataTransfer.files.length) {
+                setIssues([
+                  {
+                    id: crypto.randomUUID(),
+                    name: 'Drop not supported',
+                    message:
+                      'Drop PDF, JPG or PNG files, rather than a folder or link.',
+                  },
+                ]);
+                return;
+              }
               void addFiles(Array.from(event.dataTransfer.files));
             }}
           >
@@ -393,14 +437,14 @@ export function FileOrganizer() {
           <p
             id="validation-note"
             className="muted"
-            hidden={!documents.length && !checking}
+            hidden={!documents.length && !issues.length}
           >
             Files stay in memory. PDFs are parsed and images are decoded locally
             before being added. Encrypted or unreadable files are rejected.
             Images are limited to 20 megapixels. Parsing cannot guarantee that
             every PDF feature will be preserved.
           </p>
-          {(checking || documents.length > 0 || issues.length > 0) && (
+          {(documents.length > 0 || issues.length > 0) && (
             <p className="workspace-status" role="status">
               {status}
             </p>
@@ -420,7 +464,7 @@ export function FileOrganizer() {
               </button>
             </div>
           )}
-          {(documents.length > 0 || checking) && (
+          {documents.length > 0 && (
             <>
               <div className="list-heading">
                 <h3>Selected documents ({documents.length})</h3>
@@ -508,29 +552,12 @@ export function FileOrganizer() {
                     and digital signatures may not survive page copying. Keep
                     your originals and check the result.
                   </p>
-                  <label className="output-name">
-                    Merged PDF name
-                    <input
-                      aria-label="Merged PDF name"
-                      value={mergeName}
-                      placeholder="merged.pdf"
-                      maxLength={160}
-                      disabled={guard.busy}
-                      onChange={(event) => {
-                        reset();
-                        setMergeName(event.target.value);
-                      }}
-                    />
-                  </label>
                   <button
                     type="button"
                     disabled={guard.busy || documents.length < 2}
                     className="primary-button"
                     aria-describedby="merge-note"
                     onClick={() => {
-                      setMergeDownloadName(
-                        outputFilename('merged.pdf', mergeName, 'pdf'),
-                      );
                       merge(documents, plan);
                     }}
                   >
@@ -549,16 +576,13 @@ export function FileOrganizer() {
                         : ''}
                   </p>
                   {error && <p role="alert">{error}</p>}
-                  {download && (
+                  {download && blob && (
                     <DownloadLink
                       key={download}
                       url={download}
-                      name={mergeDownloadName}
-                      label={
-                        mergeDownloadName === 'merged.pdf'
-                          ? 'Download merged PDF'
-                          : undefined
-                      }
+                      blob={blob}
+                      name="merged.pdf"
+                      label="Download merged PDF"
                     />
                   )}
                 </div>
@@ -566,8 +590,21 @@ export function FileOrganizer() {
             </>
           )}
         </details>
-        {(documents.length > 0 || checking) && (
+        {checking && slowImport && !documents.length && (
+          <button type="button" onClick={clearAll}>
+            Cancel upload
+          </button>
+        )}
+        {checking && (
+          <Skeleton
+            label="Checking files locally"
+            variant={documents.length ? 'lines' : 'pages'}
+          />
+        )}
+        {merging && <Skeleton label="Merging documents" count={2} />}
+        {documents.length > 0 && (
           <SplitPanel
+            prepared={prepared}
             documents={documents}
             onAddPage={addBlankPage}
             disabled={guard.busy}

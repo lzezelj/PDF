@@ -1,3 +1,4 @@
+import { Skeleton } from '../../shared/Skeleton';
 import { RichTextInput } from './RichTextInput';
 import type { TextRange } from './RichTextInput';
 import {
@@ -72,6 +73,9 @@ export function TextBoxEditor({
   const [range, setRange] = useState<(TextRange & { id: string }) | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [fontSize, setFontSize] = useState(24);
+  const [sizeError, setSizeError] = useState('');
+  const [inputError, setInputError] = useState('');
+  const [angleError, setAngleError] = useState('');
   const [sizeInput, setSizeInput] = useState('24');
   const [angleInput, setAngleInput] = useState('0');
   const [formatting, setFormatting] = useState({
@@ -161,6 +165,11 @@ export function TextBoxEditor({
     }
   }, [zoom, available.width, available.height]);
   const active = texts.find((text) => text.id === selected);
+  useEffect(() => {
+    setSizeError('');
+    setAngleError('');
+    setInputError('');
+  }, [selected]);
   const selectedRange =
     active && range?.id === active.id && range.end > range.start ? range : null;
   const currentStyle = active
@@ -517,17 +526,29 @@ export function TextBoxEditor({
                 min="8"
                 max="144"
                 value={sizeInput}
+                aria-invalid={Boolean(sizeError)}
+                aria-describedby={sizeError ? 'text-size-error' : undefined}
                 disabled={disabled || !ready}
-                onBlur={() =>
-                  setSizeInput(String(currentStyle?.size ?? fontSize))
-                }
+                onBlur={() => {
+                  if (!sizeError)
+                    setSizeInput(String(currentStyle?.size ?? fontSize));
+                }}
                 onChange={(event) => {
                   setSizeInput(event.target.value);
                   const size = Number(event.target.value);
-                  if (size >= 8 && size <= 144) {
+                  if (
+                    event.target.value.trim() &&
+                    Number.isFinite(size) &&
+                    size >= 8 &&
+                    size <= 144
+                  ) {
+                    setSizeError('');
                     setFontSize(size);
                     changeStyle({ size });
-                  }
+                  } else
+                    setSizeError(
+                      'Font size must be between 8 and 144. The previous size is kept until you enter a valid value.',
+                    );
                 }}
               />
             </label>
@@ -539,17 +560,30 @@ export function TextBoxEditor({
                 type="number"
                 step="45"
                 value={angleInput}
+                aria-invalid={Boolean(angleError)}
+                aria-describedby={angleError ? 'text-angle-error' : undefined}
                 disabled={disabled || !active}
                 onChange={(event) => {
                   setAngleInput(event.target.value);
-                  if (event.target.value.trim())
+                  if (
+                    event.target.value.trim() &&
+                    Number.isFinite(Number(event.target.value))
+                  ) {
+                    setAngleError('');
                     changeAngle(Number(event.target.value));
+                  } else
+                    setAngleError(
+                      'Enter a valid text rotation angle. The previous angle is kept.',
+                    );
                 }}
-                onBlur={() =>
-                  setAngleInput(
-                    String(active ? Math.round(angleOf(active) * 10) / 10 : 0),
-                  )
-                }
+                onBlur={() => {
+                  if (!angleError)
+                    setAngleInput(
+                      String(
+                        active ? Math.round(angleOf(active) * 10) / 10 : 0,
+                      ),
+                    );
+                }}
               />
             </label>
             <ColourPicker
@@ -592,12 +626,21 @@ export function TextBoxEditor({
           </div>
         </fieldset>
       </div>
-      {!ready && !error && <p role="status">Loading local font...</p>}
+      {!ready && !error && <Skeleton label="Loading local font" count={1} />}
       {error && <p role="alert">{error}</p>}
-      {areaSelection.busy && (
-        <p role="status" className="sr-only">
-          Capturing selection...
+      {sizeError && (
+        <p id="text-size-error" role="alert">
+          {sizeError}
         </p>
+      )}
+      {angleError && (
+        <p id="text-angle-error" role="alert">
+          {angleError}
+        </p>
+      )}
+      {inputError && <p role="alert">{inputError}</p>}
+      {areaSelection.busy && (
+        <Skeleton label="Processing selection or image" count={1} />
       )}
       {areaSelection.error && <p role="alert">{areaSelection.error}</p>}
       {texts.some((text) => !textSupported(text.text)) && (
@@ -812,6 +855,7 @@ export function TextBoxEditor({
                     </span>
                     <RichTextInput
                       overlay={overlay}
+                      onError={setInputError}
                       label={`Text box ${position + 1}`}
                       disabled={disabled}
                       focus={focusNew.current === overlay.id}

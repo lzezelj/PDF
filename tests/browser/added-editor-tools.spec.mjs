@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, takeDownload } from './fixtures.mjs';
 import { PDFDocument, PDFName, decodePDFRawStream } from 'pdf-lib';
 import { readFile } from 'node:fs/promises';
 async function fixture() {
@@ -24,10 +24,7 @@ async function edited(page) {
   await page
     .getByRole('button', { name: 'Download edited PDF', exact: true })
     .click();
-  const pending = page.waitForEvent('download');
-  await page
-    .getByRole('link', { name: 'Download original (Edited).pdf', exact: true })
-    .click();
+  const pending = takeDownload(page, 'original (Edited).pdf');
   return PDFDocument.load(await readFile(await (await pending).path()));
 }
 async function image(page) {

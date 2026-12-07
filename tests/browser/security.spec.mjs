@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './fixtures.mjs';
 import { PDFDocument } from 'pdf-lib';
 
 test('production policy permits local processing without uploads, storage, or retained resources after clearing', async ({
@@ -87,11 +87,17 @@ test('production policy permits local processing without uploads, storage, or re
     .getByRole('button', { name: 'Select all pages', exact: true })
     .click();
   await page
-    .getByRole('button', { name: 'Generate PDFs', exact: true })
+    .getByRole('button', {
+      name: 'Download selected pages as PDF',
+      exact: true,
+    })
     .click();
   await expect(
-    page.getByRole('link', { name: 'Download extracted.pdf', exact: true }),
-  ).toBeVisible();
+    page.getByRole('button', {
+      name: 'Download selected pages as PDF',
+      exact: true,
+    }),
+  ).toBeEnabled();
   await page.getByRole('button', { name: 'Merge PDFs', exact: true }).click();
   await expect(
     page.getByRole('link', { name: 'Download merged PDF', exact: true }),
@@ -124,13 +130,13 @@ test('production policy permits local processing without uploads, storage, or re
     .getByRole('button', { name: 'Select all pages', exact: true })
     .click();
   await page
-    .getByRole('button', { name: 'Generate JPG images', exact: true })
+    .getByRole('button', { name: 'Export images', exact: true })
     .click();
   await expect(
     page.getByAltText(`Converted preview: ${canary}-page-1.jpg`),
   ).toBeVisible();
   await page
-    .getByRole('button', { name: 'Generate JPG images', exact: true })
+    .getByRole('button', { name: 'Export images', exact: true })
     .click();
   await page.getByRole('button', { name: 'Clear all', exact: true }).click();
   await expect

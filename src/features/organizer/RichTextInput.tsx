@@ -71,6 +71,7 @@ export function RichTextInput({
   onFocus,
   onRange,
   onChange,
+  onError,
 }: {
   overlay: TextOverlay;
   label: string;
@@ -79,6 +80,7 @@ export function RichTextInput({
   onFocus: () => void;
   onRange: (range: TextRange) => void;
   onChange: (text: TextOverlay) => void;
+  onError: (message: string) => void;
 }) {
   const root = useRef<HTMLDivElement>(null),
     revision = useRef(''),
@@ -154,6 +156,11 @@ export function RichTextInput({
       }}
       onInput={(event) => {
         const value = event.currentTarget.innerText.replace(/\r\n/g, '\n');
+        onError(
+          value.length > 1000
+            ? 'Text boxes support up to 1,000 characters. Extra text was not added.'
+            : '',
+        );
         const next = replaceText(overlay, value);
         revision.current = value === next.text ? signature(next) : '';
         onChange(next);

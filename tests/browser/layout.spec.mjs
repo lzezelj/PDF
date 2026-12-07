@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './fixtures.mjs';
 import { PDFDocument } from 'pdf-lib';
 
 async function fixture(name = 'example.pdf') {
@@ -61,7 +61,7 @@ test('introduction and desktop workspace use the available width with consistent
       .getByRole('region', { name: 'Image conversion', exact: true })
       .boundingBox();
   expect(Math.abs(pdf.width - images.width)).toBeLessThan(1);
-  expect(Math.abs(pdf.y - images.y)).toBeLessThan(2);
+  expect(images.y).toBeGreaterThanOrEqual(pdf.y + pdf.height);
   expect(await noHorizontalOverflow(page)).toBe(true);
   await expect(page.locator('.page-card canvas').first()).toBeVisible();
   await page.screenshot({

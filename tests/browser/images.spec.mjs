@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, takeDownload } from './fixtures.mjs';
 import { PDFDocument, degrees, rgb } from 'pdf-lib';
 
 async function image(
@@ -37,10 +37,8 @@ async function pixels(page, url) {
     return { width: canvas.width, height: canvas.height, pixel };
   }, url);
 }
-async function downloadedPdf(page, link) {
-  const pending = page.waitForEvent('download');
-  await link.click();
-  const download = await pending;
+async function downloadedPdf(page) {
+  const download = await takeDownload(page, 'extracted.pdf');
   const chunks = [];
   for await (const chunk of await download.createReadStream())
     chunks.push(chunk);
@@ -82,10 +80,10 @@ test('PNG to JPG uses chosen background, preserves dimensions, previews exports 
   await page
     .getByRole('button', { name: 'Select all pages', exact: true })
     .click();
-  await expect(page.locator('#image-format option')).toHaveText(['JPG']);
+  await expect(page.locator('#image-format option')).toHaveText(['PNG', 'JPG']);
   await page.getByLabel('JPG background colour').fill('#00ff00');
   await page
-    .getByRole('button', { name: 'Generate JPG images', exact: true })
+    .getByRole('button', { name: 'Export images', exact: true })
     .click();
   const link = page.getByRole('link', {
     name: 'Download transparent-page-1.jpg',
@@ -108,7 +106,7 @@ test('PNG to JPG uses chosen background, preserves dimensions, previews exports 
     .click();
   await expect(link).toHaveCount(0);
   await page
-    .getByRole('button', { name: 'Generate JPG images', exact: true })
+    .getByRole('button', { name: 'Export images', exact: true })
     .click();
   await expect(link).toBeVisible();
   expect(await pixels(page, await link.getAttribute('href'))).toMatchObject({
@@ -116,14 +114,12 @@ test('PNG to JPG uses chosen background, preserves dimensions, previews exports 
     height: 40,
   });
   await page
-    .getByRole('button', { name: 'Generate PDFs', exact: true })
+    .getByRole('button', {
+      name: 'Download selected pages as PDF',
+      exact: true,
+    })
     .click();
-  const pdfLink = page.getByRole('link', {
-    name: 'Download extracted.pdf',
-    exact: true,
-  });
-  await expect(pdfLink).toBeVisible();
-  const pdf = await downloadedPdf(page, pdfLink);
+  const pdf = await downloadedPdf(page);
   expect(pdf.getPageCount()).toBe(1);
   expect(pdf.getPage(0).getWidth()).toBe(40);
   expect(pdf.getPage(0).getRotation().angle).toBe(90);
@@ -151,8 +147,8 @@ test('JPG converts to PNG; mixed images create combined or separate PDFs in reor
   await page
     .getByRole('button', { name: 'Select all pages', exact: true })
     .click();
-  await expect(page.locator('#image-format option')).toHaveText(['PNG']);
-  await page.getByRole('button', { name: 'Generate PNG images' }).click();
+  await expect(page.locator('#image-format option')).toHaveText(['PNG', 'JPG']);
+  await page.getByRole('button', { name: 'Export images' }).click();
   await expect(
     page.getByRole('link', { name: 'Download photo-page-1.png' }),
   ).toBeVisible();
@@ -183,21 +179,20 @@ test('JPG converts to PNG; mixed images create combined or separate PDFs in reor
   await page.keyboard.press('Enter');
   await expect(page.locator('.page-label')).toHaveText([/Page 2$/, /Page 1$/]);
   await page
-    .getByRole('button', { name: 'Generate PDFs', exact: true })
+    .getByRole('button', {
+      name: 'Download selected pages as PDF',
+      exact: true,
+    })
     .click();
-  const combined = page.getByRole('link', {
-    name: 'Download extracted.pdf',
-    exact: true,
-  });
-  await expect(combined).toBeVisible();
   expect(
-    (await downloadedPdf(page, combined))
-      .getPages()
-      .map((page) => page.getWidth()),
+    (await downloadedPdf(page)).getPages().map((page) => page.getWidth()),
   ).toEqual([60, 40]);
-  await page.locator('#page-action').selectOption('pages');
+
   await page
-    .getByRole('button', { name: 'Generate PDFs', exact: true })
+    .getByRole('button', {
+      name: 'Split selected pages as individual PDFs',
+      exact: true,
+    })
     .click();
   await expect(
     page.getByRole('link', { name: 'Download document-2-page-1.pdf' }),
@@ -222,7 +217,7 @@ test('oversized PDF image export fails clearly without partial downloads', async
   await page
     .getByRole('button', { name: 'Select all pages', exact: true })
     .click();
-  await page.getByRole('button', { name: 'Generate PNG images' }).click();
+  await page.getByRole('button', { name: 'Export images' }).click();
   await expect(page.getByRole('alert')).toContainText('20 megapixel');
   await expect(page.locator('.image-downloads a')).toHaveCount(0);
 });
@@ -249,7 +244,7 @@ test('PDF pages export at 150 DPI with source and workspace rotation applied', a
   await page
     .getByRole('button', { name: 'Select all pages', exact: true })
     .click();
-  await page.getByRole('button', { name: 'Generate PNG images' }).click();
+  await page.getByRole('button', { name: 'Export images' }).click();
   const link = page.getByRole('link', { name: 'Download source-page-1.png' });
   await expect(link).toBeVisible();
   expect(await pixels(page, await link.getAttribute('href'))).toMatchObject({
@@ -262,15 +257,71 @@ test('PDF pages export at 150 DPI with source and workspace rotation applied', a
     .first()
     .click();
   await expect(link).toHaveCount(0);
-  await page.getByRole('button', { name: 'Generate PNG images' }).click();
+  await page.getByRole('button', { name: 'Export images' }).click();
   await expect(link).toBeVisible();
   expect(await pixels(page, await link.getAttribute('href'))).toMatchObject({
     width: 150,
     height: 300,
   });
   await page.locator('#image-format').selectOption('jpg');
-  await page.getByRole('button', { name: 'Generate JPG images' }).click();
+  await page.getByRole('button', { name: 'Export images' }).click();
   await expect(
     page.getByRole('link', { name: 'Download source-page-1.jpg' }),
   ).toBeVisible();
+});
+
+test('PDF PNG exports keep white paper and painted backgrounds while native PNG retains transparency', async ({
+  page,
+}) => {
+  const pdf = await PDFDocument.create();
+  pdf.addPage([72, 72]).drawText('No background', { x: 5, y: 30, size: 8 });
+  pdf.addPage([72, 72]).drawRectangle({
+    x: 0,
+    y: 0,
+    width: 72,
+    height: 72,
+    color: rgb(0.1, 0.3, 0.7),
+  });
+  await page.goto('/');
+  await page.locator('#pdf-files').setInputFiles({
+    name: 'paper.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from(await pdf.save()),
+  });
+  await page
+    .getByRole('button', { name: 'Export images', exact: true })
+    .click();
+  const blank = page.getByRole('link', {
+      name: 'Download paper-page-1.png',
+      exact: true,
+    }),
+    painted = page.getByRole('link', {
+      name: 'Download paper-page-2.png',
+      exact: true,
+    });
+  await expect(blank).toBeVisible();
+  const paper = (await pixels(page, await blank.getAttribute('href'))).pixel;
+  for (const channel of paper.slice(0, 3))
+    expect(channel).toBeGreaterThanOrEqual(253);
+  expect(paper[3]).toBe(255);
+  await expect(painted).toBeVisible();
+  const color = (await pixels(page, await painted.getAttribute('href'))).pixel;
+  expect(Math.abs(color[0] - 26)).toBeLessThanOrEqual(2);
+  expect(Math.abs(color[1] - 77)).toBeLessThanOrEqual(2);
+  expect(Math.abs(color[2] - 179)).toBeLessThanOrEqual(2);
+  expect(color[3]).toBe(255);
+  await page.getByRole('button', { name: 'Clear all', exact: true }).click();
+  await page.locator('#pdf-files').setInputFiles(await image(page));
+  await page.locator('#image-format').selectOption('png');
+  await page
+    .getByRole('button', { name: 'Export images', exact: true })
+    .click();
+  const transparent = page.getByRole('link', {
+    name: 'Download transparent-page-1.png',
+    exact: true,
+  });
+  await expect(transparent).toBeVisible();
+  expect(
+    (await pixels(page, await transparent.getAttribute('href'))).pixel[3],
+  ).toBe(0);
 });

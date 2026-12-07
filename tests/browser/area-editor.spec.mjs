@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, takeDownload } from './fixtures.mjs';
 import { PDFDocument, PDFName, rgb } from 'pdf-lib';
 import { readFile } from 'node:fs/promises';
 
@@ -106,7 +106,7 @@ async function exportPixels(
   await page.getByRole('button', { name: 'Save changes', exact: true }).click();
   await page.locator('#image-format').selectOption(format.toLowerCase());
   await page
-    .getByRole('button', { name: `Generate ${format} images`, exact: true })
+    .getByRole('button', { name: `Export images`, exact: true })
     .click();
   const link = page.getByRole('link', { name: /Download areas-page-1/ });
   await expect(link).toBeVisible();
@@ -178,8 +178,7 @@ test('rectangle selection moves by its border, covers its source, supports undo 
   await page
     .getByRole('button', { name: 'Download edited PDF', exact: true })
     .click();
-  const pdfDownload = page.waitForEvent('download');
-  await page.getByRole('link', { name: 'Download areas (Edited).pdf' }).click();
+  const pdfDownload = takeDownload(page, 'areas (Edited).pdf');
   const result = await PDFDocument.load(
     await readFile(await (await pdfDownload).path()),
   );
@@ -409,7 +408,7 @@ test('image uploads retain visual covers in the native-resolution image worker e
     .click();
   await page.locator('#image-format').selectOption('jpg');
   await page
-    .getByRole('button', { name: 'Generate JPG images', exact: true })
+    .getByRole('button', { name: 'Export images', exact: true })
     .click();
   const link = page.getByRole('link', {
     name: 'Download image-page-1.jpg',
@@ -606,10 +605,7 @@ test('redacted PDFs contain only rebuilt pixels, remain redacted on reopen and s
   await page
     .getByRole('button', { name: 'Download edited PDF', exact: true })
     .click();
-  const downloading = page.waitForEvent('download');
-  await page
-    .getByRole('link', { name: 'Download areas (Edited).pdf', exact: true })
-    .click();
+  const downloading = takeDownload(page, 'areas (Edited).pdf');
   const bytes = await readFile(await (await downloading).path());
   const pdf = await PDFDocument.load(bytes),
     resources = pdf.getPage(0).node.Resources();

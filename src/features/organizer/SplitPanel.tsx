@@ -1,8 +1,12 @@
-import { documentName, outputFilename } from '../../files/documentName';
+import type { PreparedPreviews } from '../../pdf/preparedPreviews';
+import { chooseSave } from '../../files/saveFile';
+import { Skeleton } from '../../shared/Skeleton';
+import { documentName, workspaceFilename } from '../../files/documentName';
 import { DownloadLink } from '../../shared/DownloadLink';
 import { useProcessingGuard } from '../../shared/ProcessingProvider';
 import { useUndoRedoShortcuts } from '../../shared/useUndoRedoShortcuts';
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { PagePreviews } from './PagePreviews';
 import type { WorkspaceRequest } from '../../pdf/processWorkspace';
 import type { PageEdits } from '../../pdf/pagePlan';
 import { emptyEdits } from '../../pdf/pagePlan';
@@ -19,12 +23,10 @@ import type {
 import type { SplitResponse } from '../../workers/split.worker';
 import { ImageConversions } from './ImageConversions';
 import { getEditorFontBytes } from '../../fonts/editorFont';
-const PagePreviews = lazy(() =>
-  import('./PagePreviews').then((module) => ({ default: module.PagePreviews })),
-);
 
-type Download = { name: string; url: string };
+type Download = { name: string; url: string; blob: Blob };
 type Props = {
+  prepared: PreparedPreviews;
   documents: WorkspaceDocument[];
   onAddPage: (
     after: PageReference,
@@ -41,6 +43,7 @@ type Props = {
 };
 
 export function SplitPanel({
+  prepared,
   documents,
   onAddPage,
   disabled,
@@ -53,22 +56,25 @@ export function SplitPanel({
 }: Props) {
   const guard = useProcessingGuard();
   const [filter, setFilter] = useState('');
-  const [selected, setSelected] = useState<string[]>([]);
-  const knownDocuments = useRef(new Set<string>());
-  useEffect(() => {
+  const [selected, setSelected] = useState<string[]>(() =>
+    visiblePages(plan).map(pageKey),
+  );
+  const knownDocuments = useRef(
+    new Set(documents.map((document) => document.id)),
+  );
+  useLayoutEffect(() => {
     const added = documents.some(({ id }) => !knownDocuments.current.has(id));
     knownDocuments.current = new Set(documents.map(({ id }) => id));
     if (added) setSelected(visiblePages(plan).map(pageKey));
   }, [documents]);
-  const [action, setAction] = useState<'extract' | 'pages'>('extract');
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
-  const [outputName, setOutputName] = useState('');
   const [downloads, setDownloads] = useState<Download[]>([]);
   const resources = useRef<{
     worker: Worker | null;
     urls: string[];
     release?: () => void;
+    controller?: AbortController;
   }>({
     worker: null,
     urls: [],
@@ -135,6 +141,8 @@ export function SplitPanel({
     });
 
   function release() {
+    resources.current.controller?.abort();
+    resources.current.controller = undefined;
     resources.current.release?.();
     resources.current.release = undefined;
     resources.current.worker?.terminate();
@@ -182,57 +190,83 @@ export function SplitPanel({
       deleted: [...edits.deleted, page.index],
     });
   }
-  function generate(operation: WorkspaceRequest['action'] = action) {
+  async function generate(operation: WorkspaceRequest['action']) {
     const finish = guard.tryStart();
     if (!finish) return;
     reset();
     resources.current.release = finish;
     setWorking(true);
+    const controller = new AbortController();
+    resources.current.controller = controller;
     try {
+      const save =
+        operation === 'pages'
+          ? undefined
+          : await chooseSave(
+              workspaceFilename(
+                documents,
+                operation === 'edited' ? pages : activeSelection,
+                operation,
+              ),
+            );
+      if (controller.signal.aborted) return;
+      if (save === null) {
+        reset();
+        return;
+      }
       const task = new Worker(
         new URL('../../workers/split.worker.ts', import.meta.url),
         { type: 'module' },
       );
       resources.current.worker = task;
-      task.onmessage = (event: MessageEvent<SplitResponse>) => {
+      task.onmessage = async (event: MessageEvent<SplitResponse>) => {
         if (resources.current.worker !== task) return;
         try {
           if (!event.data.ok) setError(event.data.error);
           else {
-            const results = event.data.outputs.map(
-              ({ name: originalName, bytes }, index) => {
-                const name = outputFilename(
-                  originalName,
-                  outputName,
-                  'pdf',
-                  operation === 'pages' ? `page-${index + 1}` : undefined,
+            const results = event.data.outputs.map(({ name, bytes }) => {
+              const blob = new Blob([bytes], { type: 'application/pdf' });
+              const url = URL.createObjectURL(blob);
+              resources.current.urls.push(url);
+              return { name, url, blob };
+            });
+            if (save && results[0]) {
+              try {
+                const outcome = await save.write(
+                  results[0].blob,
+                  results[0].url,
+                  controller.signal,
                 );
-                const url = URL.createObjectURL(
-                  new Blob([bytes], { type: 'application/pdf' }),
-                );
-                resources.current.urls.push(url);
-                return { name, url };
-              },
-            );
-            setDownloads(results);
-            if (operation === 'edited' && results[0]) {
-              const link = globalThis.document.createElement('a');
-              link.href = results[0].url;
-              link.download = results[0].name;
-              globalThis.document.body.append(link);
-              link.click();
-              link.remove();
-            }
+                if (outcome === 'saved' && !controller.signal.aborted) {
+                  setDownloads([]);
+                  URL.revokeObjectURL(results[0].url);
+                  resources.current.urls = resources.current.urls.filter(
+                    (url) => url !== results[0].url,
+                  );
+                }
+              } catch {
+                if (!controller.signal.aborted) {
+                  setError(
+                    'Could not prepare or save downloads. Try the main download button again.',
+                  );
+                }
+              }
+            } else setDownloads(results);
           }
         } catch {
-          reset();
-          setError('Could not prepare downloads. Try fewer pages.');
+          if (!controller.signal.aborted) {
+            reset();
+            setError('Could not prepare or save downloads. Try fewer pages.');
+          }
         } finally {
           task.terminate();
-          resources.current.worker = null;
-          resources.current.release?.();
-          resources.current.release = undefined;
-          setWorking(false);
+          finish();
+          if (resources.current.controller === controller) {
+            resources.current.worker = null;
+            resources.current.release = undefined;
+            resources.current.controller = undefined;
+            setWorking(false);
+          }
         }
       };
       task.onerror = (event) => {
@@ -267,8 +301,10 @@ export function SplitPanel({
         }
       })();
     } catch {
-      reset();
-      setError('Could not start PDF processing.');
+      if (!controller.signal.aborted) {
+        reset();
+        setError('Could not start PDF processing or open Save As.');
+      }
     }
   }
 
@@ -367,9 +403,13 @@ export function SplitPanel({
           {activeSelection.length} of {pages.length} visible pages selected
         </span>
       </div>
+      {disabled && !working && (
+        <Skeleton label="Processing workspace" count={1} />
+      )}
       {documents.length ? (
-        <Suspense fallback={<p role="status">Loading preview tools…</p>}>
+        <>
           <PagePreviews
+            prepared={prepared}
             documents={documents}
             pages={pages}
             selected={activeSelection.map(pageKey)}
@@ -395,102 +435,60 @@ export function SplitPanel({
               );
             }}
           />
-        </Suspense>
+        </>
       ) : (
         <p>Add a PDF to organize its pages.</p>
       )}
-      <label className="output-name" htmlFor="pdf-output-name">
-        PDF download name
-        <input
-          id="pdf-output-name"
-          aria-label="PDF download name"
-          value={outputName}
-          placeholder="Automatic filename"
-          maxLength={160}
-          disabled={locked}
-          onChange={(event) => {
-            reset();
-            setOutputName(event.target.value);
-          }}
-        />
-        <span className="muted">
-          Used for edited PDFs and selected-page exports. Split PDFs get
-          numbered filenames.
-        </span>
-      </label>
-      <div className="page-toolbar edited-download">
-        <button
-          type="button"
-          disabled={locked || !hasEdits || !pages.length}
-          onClick={() => generate('edited')}
-        >
-          Download edited PDF
-        </button>
-        <span className="muted">
-          Edits and page order apply to all exports. Downloads use the current
-          document filter. Undo/Redo covers the shared workspace.
-        </span>
-      </div>
-      <div className="export-grid">
-        <section className="export-card" aria-label="PDF export">
-          <h3>Export PDF</h3>
-          <label htmlFor="page-action">Action on selected pages</label>
-          <select
-            id="page-action"
-            value={action}
-            disabled={locked}
-            onChange={(event) => {
-              reset();
-              setAction(event.target.value as 'extract' | 'pages');
-            }}
+      <section className="export-actions" aria-label="PDF export">
+        <div className="page-toolbar edited-download">
+          <button
+            type="button"
+            disabled={locked || !hasEdits || !pages.length}
+            onClick={() => void generate('edited')}
           >
-            <option value="extract">
-              {imageOnly
-                ? 'Convert selected images into one PDF'
-                : 'Extract selected pages into one PDF'}
-            </option>
-            <option value="pages">
-              {imageOnly
-                ? 'Convert each selected image into a separate PDF'
-                : 'Split: one PDF per selected page'}
-            </option>
-          </select>
+            Download edited PDF
+          </button>
           <button
             type="button"
             disabled={locked || !activeSelection.length}
-            className="primary-button"
-            onClick={() => generate()}
+            onClick={() => void generate('extract')}
           >
-            Generate PDFs
+            Download selected pages as PDF
           </button>
-          {working && (
-            <button type="button" onClick={reset}>
-              Cancel
-            </button>
-          )}
-          <p role="status">
-            {working
-              ? 'Processing locally…'
-              : downloads.length
-                ? `${downloads.length} PDF downloads ready.`
-                : ''}
-          </p>
-          {error && <p role="alert">{error}</p>}
-          <ul>
-            {downloads.map(({ name, url }) => (
-              <li key={url}>
-                <DownloadLink key={url} url={url} name={name} />
-              </li>
-            ))}
-          </ul>
-        </section>
-        <ImageConversions
-          documents={documents}
-          selected={activeSelection}
-          plan={plan}
-          disabled={locked}
-        />
-      </div>
+          <button
+            type="button"
+            disabled={locked || !activeSelection.length}
+            onClick={() => void generate('pages')}
+          >
+            Split selected pages as individual PDFs
+          </button>
+        </div>
+        <p className="muted">
+          Edits and workspace order apply to all exports. Your browser controls
+          the save location and filename; where Save As is unavailable, its
+          download settings apply.
+        </p>
+        {working && <Skeleton label="Preparing PDF downloads" count={2} />}
+        {error && <p role="alert">{error}</p>}
+        <ul className="pdf-downloads">
+          {downloads.map(({ name, url, blob }) => (
+            <li key={url}>
+              <DownloadLink
+                url={url}
+                name={name}
+                blob={blob}
+                onSaved={() => setError('')}
+              />
+            </li>
+          ))}
+        </ul>
+      </section>
+      <ImageConversions
+        documents={documents}
+        selected={activeSelection}
+        plan={plan}
+        disabled={locked}
+      />
     </div>
   );
 }

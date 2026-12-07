@@ -1,3 +1,4 @@
+import { useLoadingDelay } from '../../shared/useLoadingDelay';
 import type { ImageHandle } from '../../pdf/areaOverlays';
 import { snapTextAngle, normaliseAngle } from '../../pdf/textBoxRotation';
 import { detectFileType } from '../../files/fileType';
@@ -52,22 +53,43 @@ const toView = (viewport: Viewport, p: AreaPoint): AreaPoint => {
 };
 function AreaImage({ area }: { area: AreaOverlay }) {
   const [url, setUrl] = useState('');
+  const [imageReady, setImageReady] = useState(false);
+  const slowImage = useLoadingDelay(!imageReady);
   useEffect(() => {
     if (!area.image) return;
     const next = URL.createObjectURL(area.image);
+    setImageReady(false);
     setUrl(next);
     return () => URL.revokeObjectURL(next);
   }, [area.image]);
-  return url ? (
-    <image
-      href={url}
-      x="0"
-      y={-area.height}
-      width={area.width}
-      height={area.height}
-      transform={`translate(${area.x} ${area.y}) rotate(${area.rotation}) scale(1 -1)`}
-    />
-  ) : null;
+  return (
+    <>
+      {!imageReady && slowImage && (
+        <rect
+          className="skeleton-svg"
+          role="status"
+          aria-label="Loading image"
+          x="0"
+          y={-area.height}
+          width={area.width}
+          height={area.height}
+          transform={`translate(${area.x} ${area.y}) rotate(${area.rotation}) scale(1 -1)`}
+        />
+      )}
+      {url && (
+        <image
+          onLoad={() => setImageReady(true)}
+          onError={() => setImageReady(true)}
+          href={url}
+          x="0"
+          y={-area.height}
+          width={area.width}
+          height={area.height}
+          transform={`translate(${area.x} ${area.y}) rotate(${area.rotation}) scale(1 -1)`}
+        />
+      )}
+    </>
+  );
 }
 export function useAreaSelection(props: Props) {
   const guard = useProcessingGuard();
@@ -482,7 +504,8 @@ export function useAreaSelection(props: Props) {
     const handle = (event: ClipboardEvent) => {
       const target = event.target as HTMLElement;
       if (
-        target.closest('input,textarea,[contenteditable=true]') ||
+        target.isContentEditable ||
+        target.closest('input,textarea') ||
         disabled ||
         busy ||
         confirmRedact ||

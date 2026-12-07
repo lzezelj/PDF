@@ -1,3 +1,4 @@
+import { Skeleton } from '../../shared/Skeleton';
 import { ConfirmDialog } from '../../shared/ConfirmDialog';
 import { useUndoRedoShortcuts } from '../../shared/useUndoRedoShortcuts';
 import { useEffect, useRef, useState } from 'react';
@@ -321,12 +322,14 @@ export function PageEditor({
             role="group"
             aria-label="Page editing tools"
           >
-            <IconButton
-              label="Restore original"
-              icon="restore"
+            <button
+              type="button"
+              title="Restore this page to the original"
               disabled={disabled || processing}
               onClick={() => setRestorePrompt(true)}
-            />
+            >
+              Restore original
+            </button>
             <IconButton
               label="Rotate clockwise"
               icon="rotate"
@@ -377,6 +380,7 @@ export function PageEditor({
           />
         )}
         <footer className="editor-status muted">
+          {saving && <Skeleton label="Saving changes" count={1} />}
           <details>
             <summary>
               Editing notes

@@ -1,9 +1,11 @@
+import { Skeleton } from '../shared/Skeleton';
 import { ProcessingProvider } from '../shared/ProcessingProvider';
 import { useEffect, useRef, useState } from 'react';
 import { FileOrganizer } from '../features/organizer/FileOrganizer';
 
 export function App() {
   const [legal, setLegal] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
   const [content, setContent] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -13,7 +15,8 @@ export function App() {
       return;
     }
     const controller = new AbortController();
-    setContent('<p role="status">Loading legal information...</p>');
+    setContent('');
+    setLoading(true);
     dialog.current?.showModal();
     fetch(`/${legal}/`, { signal: controller.signal })
       .then((response) => {
@@ -34,6 +37,9 @@ export function App() {
           setContent(
             '<p role="alert">Unable to load legal information. Please close this dialog and try again.</p>',
           );
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
   }, [legal]);
@@ -134,7 +140,9 @@ export function App() {
               PDFs and images are processed locally in your browser. The app
               does not upload files, store them in browser databases, set
               cookies or include analytics. Clear all removes the workspace and
-              its download links.
+              its download links. Save As writes only to a destination you
+              explicitly choose, without retaining file access. If unavailable,
+              your browser download settings control the location and renaming.
             </p>
             <p>
               The website makes requests to load its code, fonts and decoder
@@ -154,6 +162,8 @@ export function App() {
               page deletion are not secure redaction.
             </p>
           </div>
+        ) : loading ? (
+          <Skeleton label="Loading legal information" count={5} />
         ) : (
           <div
             className="legal-content"

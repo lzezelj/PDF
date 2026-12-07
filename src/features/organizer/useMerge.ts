@@ -8,6 +8,7 @@ export function useMerge() {
   const jobRelease = useRef<(() => void) | null>(null);
   const worker = useRef<Worker | null>(null);
   const url = useRef<string | null>(null);
+  const [blob, setBlob] = useState<Blob | null>(null);
   const [download, setDownload] = useState<string | null>(null);
   const [merging, setMerging] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -20,6 +21,7 @@ export function useMerge() {
     if (url.current) URL.revokeObjectURL(url.current);
     url.current = null;
     setDownload(null);
+    setBlob(null);
     setMerging(false);
     setError(null);
   }
@@ -52,9 +54,11 @@ export function useMerge() {
         if (worker.current !== task) return;
         try {
           if (event.data.ok) {
-            url.current = URL.createObjectURL(
-              new Blob([event.data.bytes], { type: 'application/pdf' }),
-            );
+            const result = new Blob([event.data.bytes], {
+              type: 'application/pdf',
+            });
+            url.current = URL.createObjectURL(result);
+            setBlob(result);
             setDownload(url.current);
           } else setError(event.data.message);
         } catch {
@@ -107,5 +111,5 @@ export function useMerge() {
     }
   }
 
-  return { merge, reset, merging, download, error };
+  return { merge, reset, merging, download, error, blob };
 }

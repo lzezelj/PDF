@@ -1,6 +1,8 @@
+import type { PreparedPreviews } from '../../pdf/preparedPreviews';
+import { Skeleton } from '../../shared/Skeleton';
 import { documentName } from '../../files/documentName';
 import { useEffect, useRef, useState } from 'react';
-import type { PDFDocumentProxy, PDFDocumentLoadingTask } from 'pdfjs-dist';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
 import {
   closestCenter,
   DndContext,
@@ -28,12 +30,12 @@ import type {
   WorkspaceDocument,
   WorkspacePlan,
 } from '../../pdf/workspacePlan';
-import { loadPreview } from '../../pdf/preview';
 import { TrashIcon } from '../../shared/TrashIcon';
 import { PageCanvas } from './PageCanvas';
 import { PageEditor } from './PageEditor';
 
 type Props = {
+  prepared: PreparedPreviews;
   documents: WorkspaceDocument[];
   pages: PageReference[];
   selected: string[];
@@ -48,6 +50,7 @@ type Props = {
 };
 
 export function PagePreviews({
+  prepared,
   documents,
   pages,
   selected,
@@ -61,7 +64,13 @@ export function PagePreviews({
   onReorder,
 }: Props) {
   const [previews, setPreviews] = useState<Record<string, PDFDocumentProxy>>(
-    {},
+    () =>
+      Object.fromEntries(
+        documents.flatMap((document) => {
+          const pdf = prepared.records.get(document.file)?.pdf;
+          return pdf ? [[document.id, pdf]] : [];
+        }),
+      ),
   );
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState<PageReference | null>(null);
@@ -84,36 +93,42 @@ export function PagePreviews({
   );
   useEffect(() => {
     let active = true;
-    const tasks: PDFDocumentLoadingTask[] = [];
-    setPreviews({});
+    const controller = new AbortController();
+    setPreviews(
+      Object.fromEntries(
+        documents.flatMap((document) => {
+          const pdf = prepared.records.get(document.file)?.pdf;
+          return pdf ? [[document.id, pdf]] : [];
+        }),
+      ),
+    );
     setErrors({});
     setEditing(null);
     for (const document of documents) {
-      void document.file
-        .arrayBuffer()
-        .then(async (bytes) => {
-          if (!active) return;
-          const task = loadPreview(bytes);
-          tasks.push(task);
-          const pdf = await task.promise;
-          if (active)
-            setPreviews((previous) => ({ ...previous, [document.id]: pdf }));
+      if (prepared.records.get(document.file)?.pdf) continue;
+      void prepared
+        .prepare(document.file, 0, controller.signal)
+        .then((item) => {
+          if (active && item.pdf)
+            setPreviews((previous) => ({
+              ...previous,
+              [document.id]: item.pdf!,
+            }));
         })
         .catch(() => {
           if (active)
             setErrors((previous) => ({
               ...previous,
-              [document.id]: 'Could not render previews for this PDF.',
+              [document.id]:
+                'Could not render previews. Try another PDF or image.',
             }));
         });
     }
     return () => {
       active = false;
-      tasks.forEach((task) => {
-        void task.destroy().catch(() => {});
-      });
+      controller.abort();
     };
-  }, [documents]);
+  }, [documents, prepared]);
 
   const restrictToGrid: Modifier = ({ transform, draggingNodeRect }) => {
     const bounds = grid.current?.getBoundingClientRect();
@@ -190,7 +205,13 @@ export function PagePreviews({
               <PageThumbnail
                 key={pageKey(page)}
                 page={page}
-                document={previews[page.documentId]}
+                document={
+                  prepared.records.get(byId.get(page.documentId)!.file)?.pdf ??
+                  previews[page.documentId]
+                }
+                initialCanvas={prepared.records
+                  .get(byId.get(page.documentId)!.file)
+                  ?.thumbnails.get(page.index)}
                 sourceName={documentName(byId.get(page.documentId)!)}
                 label={label(page)}
                 pageNumber={numberOf(page)}
@@ -302,6 +323,7 @@ function PageThumbnail({
   onDelete,
   canDelete,
   previewFailed,
+  initialCanvas,
 }: {
   page: PageReference;
   document?: PDFDocumentProxy;
@@ -320,9 +342,10 @@ function PageThumbnail({
   onDelete: () => void;
   canDelete: boolean;
   previewFailed: boolean;
+  initialCanvas?: HTMLCanvasElement;
 }) {
   const container = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(false);
+  const [visible, setVisible] = useState(Boolean(initialCanvas));
   const [toolsOpen, setToolsOpen] = useState(false);
   const {
     attributes,
@@ -371,7 +394,11 @@ function PageThumbnail({
         <span className="page-image">
           {visible && document ? (
             <PageCanvas
-              key={rotation}
+              initialCanvas={
+                !rotation && !texts?.length && !areas?.length && !redaction
+                  ? initialCanvas
+                  : undefined
+              }
               document={document}
               index={page.index}
               rotation={rotation}
@@ -379,10 +406,10 @@ function PageThumbnail({
               areas={areas}
               redaction={redaction}
             />
+          ) : previewFailed ? (
+            <span className="muted">Preview unavailable</span>
           ) : (
-            <span className="muted">
-              {previewFailed ? 'Preview unavailable' : 'Loading preview…'}
-            </span>
+            <Skeleton label="Loading page preview" variant="page" />
           )}
         </span>
         <PageCaption

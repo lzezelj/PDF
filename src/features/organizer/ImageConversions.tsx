@@ -1,4 +1,5 @@
-import { outputFilename } from '../../files/documentName';
+import { ImagePreview } from '../../shared/ImagePreview';
+import { Skeleton } from '../../shared/Skeleton';
 import { DownloadLink } from '../../shared/DownloadLink';
 import { useProcessingGuard } from '../../shared/ProcessingProvider';
 import { useEffect, useRef, useState } from 'react';
@@ -22,13 +23,12 @@ export function ImageConversions({
 }: Props) {
   const guard = useProcessingGuard();
   const [format, setFormat] = useState<'png' | 'jpg'>('png');
-  const [outputName, setOutputName] = useState('');
   const [background, setBackground] = useState('#ffffff');
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
-  const [downloads, setDownloads] = useState<{ name: string; url: string }[]>(
-    [],
-  );
+  const [downloads, setDownloads] = useState<
+    { name: string; url: string; blob: Blob }[]
+  >([]);
   const resources = useRef<{
     controller: AbortController | null;
     urls: string[];
@@ -36,15 +36,15 @@ export function ImageConversions({
   }>({ controller: null, urls: [] });
   const selectionKey = JSON.stringify(selected);
   const revision = JSON.stringify(plan);
-  const relevant = selected.length
-    ? documents.filter(({ id }) =>
-        selected.some((page) => page.documentId === id),
-      )
-    : documents;
-  const formats = (['png', 'jpg'] as const).filter((target) =>
-    relevant.some((document) => (document.kind ?? 'pdf') !== target),
+  const formats = ['png', 'jpg'] as const;
+  const target = format;
+  useEffect(
+    () =>
+      setFormat(
+        documents.every((document) => document.kind === 'png') ? 'jpg' : 'png',
+      ),
+    [documents],
   );
-  const target = formats.includes(format) ? format : (formats[0] ?? 'png');
   function release() {
     resources.current.release?.();
     resources.current.release = undefined;
@@ -83,20 +83,13 @@ export function ImageConversions({
         controller.signal,
       );
       controller.signal.throwIfAborted();
-      const results = outputs.map(({ name: originalName, bytes }, index) => {
-        const name = outputFilename(
-          originalName,
-          outputName,
-          target,
-          outputs.length > 1 ? `page-${index + 1}` : undefined,
-        );
-        const url = URL.createObjectURL(
-          new Blob([bytes], {
-            type: target === 'jpg' ? 'image/jpeg' : 'image/png',
-          }),
-        );
+      const results = outputs.map(({ name, bytes }) => {
+        const blob = new Blob([bytes], {
+          type: target === 'jpg' ? 'image/jpeg' : 'image/png',
+        });
+        const url = URL.createObjectURL(blob);
         resources.current.urls.push(url);
-        return { name, url };
+        return { name, url, blob };
       });
       setDownloads(results);
     } catch (reason) {
@@ -118,9 +111,8 @@ export function ImageConversions({
     }
   }
   return (
-    <section className="export-card" aria-label="Image conversion">
-      <h3>Export images</h3>
-      <label htmlFor="image-format">Image format</label>
+    <section className="image-export-actions" aria-label="Image conversion">
+      <label htmlFor="image-format">Export as</label>
       <select
         id="image-format"
         value={target}
@@ -145,34 +137,21 @@ export function ImageConversions({
           />
         </label>
       )}
-      <p className="muted">
-        One image per selected page, in workspace order. PDF pages use 150 DPI;
-        images keep their pixel dimensions. JPG uses 92% quality and replaces
-        transparency with your chosen background. Review the previews before
-        downloading.
-      </p>
-      <label className="output-name">
-        Image download name
-        <input
-          aria-label="Image download name"
-          value={outputName}
-          placeholder="Automatic filename"
-          maxLength={160}
-          disabled={disabled || working}
-          onChange={(event) => {
-            reset();
-            setOutputName(event.target.value);
-          }}
-        />
-      </label>
       <button
         type="button"
         disabled={disabled || working || !selected.length}
         className="primary-button"
         onClick={() => void generate()}
       >
-        Generate {target.toUpperCase()} images
+        Export images
       </button>
+      <p className="muted">
+        One image per selected page, in workspace order. PDF pages use 150 DPI;
+        images keep their pixel dimensions. JPG uses 92% quality and replaces
+        transparency with your chosen background. Review the previews before
+        downloading.
+      </p>
+      {working && <Skeleton label="Converting images" count={2} />}
       {working && (
         <button type="button" onClick={reset}>
           Cancel image conversion
@@ -187,10 +166,10 @@ export function ImageConversions({
       </p>
       {error && <p role="alert">{error}</p>}
       <ul className="image-downloads">
-        {downloads.map(({ name, url }) => (
+        {downloads.map(({ name, url, blob }) => (
           <li key={url}>
-            <img src={url} alt={`Converted preview: ${name}`} />
-            <DownloadLink key={url} url={url} name={name} />
+            <ImagePreview src={url} alt={`Converted preview: ${name}`} />
+            <DownloadLink key={url} url={url} name={name} blob={blob} />
           </li>
         ))}
       </ul>

@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, takeDownload } from './fixtures.mjs';
 import { PDFDocument, PDFName, degrees, decodePDFRawStream } from 'pdf-lib';
 
 async function fixture(name = 'source.pdf') {
@@ -191,16 +191,12 @@ test('text drafts support click placement, movement, undo, save/discard and PDF/
     .poll(() => redPixels(page.locator('.page-grid canvas')))
     .toBeGreaterThan(10);
   await page
-    .getByRole('button', { name: 'Generate PDFs', exact: true })
+    .getByRole('button', {
+      name: 'Download selected pages as PDF',
+      exact: true,
+    })
     .click();
-  const link = page.getByRole('link', {
-    name: 'Download extracted.pdf',
-    exact: true,
-  });
-  await expect(link).toBeVisible();
-  const pending = page.waitForEvent('download');
-  await link.click();
-  const download = await pending;
+  const download = await takeDownload(page, 'extracted.pdf');
   const chunks = [];
   for await (const chunk of await download.createReadStream())
     chunks.push(chunk);
@@ -228,7 +224,7 @@ test('text drafts support click placement, movement, undo, save/discard and PDF/
   expect(content).toContain('20 Tf');
   expect(pdf.getPage(0).getRotation().angle).toBe(90);
   await page
-    .getByRole('button', { name: 'Generate PNG images', exact: true })
+    .getByRole('button', { name: 'Export images', exact: true })
     .click();
   const output = page.getByAltText('Converted preview: source-page-1.png');
   await expect(output).toBeVisible();
@@ -295,7 +291,7 @@ test('image text overlays are present in native-resolution JPG conversion', asyn
   await editor.getByLabel('Text colour', { exact: true }).fill('#ff0000');
   await save(editor);
   await page
-    .getByRole('button', { name: 'Generate JPG images', exact: true })
+    .getByRole('button', { name: 'Export images', exact: true })
     .click();
   const preview = page.getByAltText('Converted preview: image-page-1.jpg');
   await expect(preview).toBeVisible();
@@ -314,7 +310,15 @@ test('editor uses labelled icon tools and a contained responsive canvas without 
   await expect(
     editor.getByRole('button', { name: 'Add text box at centre', exact: true }),
   ).toHaveCount(0);
-  const tools = editor.getByRole('button');
+  const restore = editor.getByRole('button', {
+    name: 'Restore original',
+    exact: true,
+  });
+  await expect(restore).toHaveText('Restore original');
+  await expect(restore.locator('svg')).toHaveCount(0);
+  const tools = editor
+    .getByRole('button')
+    .filter({ hasNotText: 'Restore original' });
   for (const button of await tools.all()) {
     await expect(button).toHaveAttribute('title', /.+/);
     await expect(button).toHaveAttribute('aria-label', /.+/);
@@ -564,12 +568,12 @@ test('drag rotation snaps to 45 degrees around the box centre and persists throu
   );
   await save(editor);
   await page
-    .getByRole('button', { name: 'Generate PDFs', exact: true })
+    .getByRole('button', {
+      name: 'Download selected pages as PDF',
+      exact: true,
+    })
     .click();
-  const pending = page.waitForEvent('download');
-  await page
-    .getByRole('link', { name: 'Download extracted.pdf', exact: true })
-    .click();
+  const pending = takeDownload(page, 'extracted.pdf');
   const download = await pending;
   const chunks = [];
   for await (const chunk of await download.createReadStream())

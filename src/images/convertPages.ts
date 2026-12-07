@@ -77,13 +77,16 @@ export async function convertPages(
         canvas.height = height;
         const context = canvas.getContext('2d');
         if (!context) throw new Error('Could not create an image preview.');
+        const paperBackground = format === 'jpg' ? background : '#ffffff';
+        context.fillStyle = paperBackground;
+        context.fillRect(0, 0, width, height);
         const render = redaction
           ? undefined
           : page.render({
               canvas,
               canvasContext: context,
               viewport,
-              background: format === 'jpg' ? background : 'rgba(0,0,0,0)',
+              background: paperBackground,
             });
         const cancel = () => render?.cancel();
         signal.addEventListener('abort', cancel, { once: true });

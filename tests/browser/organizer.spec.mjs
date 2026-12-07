@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, takeDownload } from './fixtures.mjs';
 import { degrees, PDFDocument, rgb } from 'pdf-lib';
 
 async function fixture(encrypted = false, widths = [200, 300, 400]) {
@@ -35,6 +35,13 @@ async function uploadUnselected(page, files) {
 }
 
 async function readDownload(page, name) {
+  if (name === 'extracted.pdf' || name.includes('(Edited)')) {
+    const download = await takeDownload(page, name);
+    const chunks = [];
+    for await (const chunk of await download.createReadStream())
+      chunks.push(chunk);
+    return PDFDocument.load(Buffer.concat(chunks));
+  }
   const pending = page.waitForEvent('download');
   await page
     .getByRole('link', {
@@ -98,17 +105,20 @@ test('previews, keyboard selection, page actions, and local downloads', async ({
   await page.keyboard.press('Space');
   await expect(first).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'Page 3', exact: true }).click();
-  await page.getByRole('button', { name: 'Generate PDFs' }).click();
+  await page
+    .getByRole('button', { name: 'Download selected pages as PDF' })
+    .click();
   const extracted = await readDownload(page, 'extracted.pdf');
   expect(extracted.getPages().map((item) => item.getWidth())).toEqual([
     200, 400,
   ]);
 
-  expect(
-    await page
-      .locator('#page-action option')
-      .evaluateAll((options) => options.map((option) => option.value)),
-  ).toEqual(['extract', 'pages']);
+  await expect(
+    page.getByRole('button', {
+      name: 'Split selected pages as individual PDFs',
+      exact: true,
+    }),
+  ).toBeVisible();
   const firstCard = page.locator('.page-card').first();
   await firstCard.hover();
   await firstCard
@@ -164,8 +174,9 @@ test('previews, keyboard selection, page actions, and local downloads', async ({
     90, 0,
   ]);
 
-  await page.locator('#page-action').selectOption('pages');
-  await page.getByRole('button', { name: 'Generate PDFs' }).click();
+  await page
+    .getByRole('button', { name: 'Split selected pages as individual PDFs' })
+    .click();
   expect((await readDownload(page, 'page-1.pdf')).getPageCount()).toBe(1);
   expect((await readDownload(page, 'page-3.pdf')).getPageCount()).toBe(1);
   const secondFile = await fixture();
@@ -509,7 +520,10 @@ test('keyboard and pointer reordering are undoable and included in downloads', a
     .getByRole('button', { name: 'Select all pages', exact: true })
     .click();
   await page
-    .getByRole('button', { name: 'Generate PDFs', exact: true })
+    .getByRole('button', {
+      name: 'Download selected pages as PDF',
+      exact: true,
+    })
     .click();
   expect(
     (await readDownload(page, 'extracted.pdf'))
@@ -592,7 +606,10 @@ test('all documents share one reorderable workspace and filtering preserves edit
     .getByRole('button', { name: 'Select all pages', exact: true })
     .click();
   await page
-    .getByRole('button', { name: 'Generate PDFs', exact: true })
+    .getByRole('button', {
+      name: 'Download selected pages as PDF',
+      exact: true,
+    })
     .click();
   const expected = [600, 200, 300, 400, 700];
   expect(
