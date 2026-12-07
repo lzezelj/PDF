@@ -1,3 +1,4 @@
+import type { EditorFontBytes } from '../fonts/fontTypes';
 import { degrees, PDFDocument } from 'pdf-lib';
 import type { PdfOutput } from './splitPdf';
 import { applyPageEdits } from './pageEdits.ts';
@@ -10,7 +11,7 @@ export type PageRequest = {
   selected: number[];
   rotation: 90 | 180 | 270;
   edits?: PageEdits;
-  fontBytes?: Uint8Array;
+  fontBytes?: EditorFontBytes;
 };
 
 export async function processPages({
@@ -28,7 +29,8 @@ export async function processPages({
   const retained = await applyPageEdits(source, edits, fontBytes);
   if (action === 'edited') {
     const output = await PDFDocument.create();
-    for (const page of await output.copyPages(source, retained)) output.addPage(page);
+    for (const page of await output.copyPages(source, retained))
+      output.addPage(page);
     return [{ name: 'edited.pdf', bytes: new Uint8Array(await output.save()) }];
   }
   const selection = new Set(selected);
@@ -57,8 +59,11 @@ export async function processPages({
       page.setRotation(degrees((page.getRotation().angle + rotation) % 360));
     }
     const output = await PDFDocument.create();
-    for (const page of await output.copyPages(source, retained)) output.addPage(page);
-    return [{ name: 'rotated.pdf', bytes: new Uint8Array(await output.save()) }];
+    for (const page of await output.copyPages(source, retained))
+      output.addPage(page);
+    return [
+      { name: 'rotated.pdf', bytes: new Uint8Array(await output.save()) },
+    ];
   }
   const groups =
     action === 'pages'

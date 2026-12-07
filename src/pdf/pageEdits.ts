@@ -1,3 +1,6 @@
+import { textRuns } from './richText.ts';
+import { fontStyle } from '../fonts/fontTypes.ts';
+import type { EditorFontBytes } from '../fonts/fontTypes';
 import {
   PDFPage,
   degrees,
@@ -22,7 +25,7 @@ export type { PageEdits } from './pagePlan';
 export async function applyPageEdits(
   document: PDFDocument,
   edits: PageEdits = emptyEdits,
-  fontBytes?: Uint8Array,
+  fontBytes?: EditorFontBytes,
 ): Promise<number[]> {
   const count = document.getPageCount();
   const validIndex = (index: number) =>
@@ -31,16 +34,33 @@ export async function applyPageEdits(
     throw new Error('Invalid deleted page.');
   for (const [key, base] of Object.entries(edits.redactions ?? {})) {
     const index = Number(key);
-    if (!validIndex(index) || !validArea(base) || !base.image) throw new Error('Invalid redacted page.');
-    const original = document.getPage(index), replacement = PDFPage.create(document);
-    for (const [get, set] of [ ['getMediaBox','setMediaBox'], ['getCropBox','setCropBox'], ['getBleedBox','setBleedBox'], ['getTrimBox','setTrimBox'], ['getArtBox','setArtBox'] ] as const) {
-      const box = original[get](); replacement[set](box.x,box.y,box.width,box.height);
+    if (!validIndex(index) || !validArea(base) || !base.image)
+      throw new Error('Invalid redacted page.');
+    const original = document.getPage(index),
+      replacement = PDFPage.create(document);
+    for (const [get, set] of [
+      ['getMediaBox', 'setMediaBox'],
+      ['getCropBox', 'setCropBox'],
+      ['getBleedBox', 'setBleedBox'],
+      ['getTrimBox', 'setTrimBox'],
+      ['getArtBox', 'setArtBox'],
+    ] as const) {
+      const box = original[get]();
+      replacement[set](box.x, box.y, box.width, box.height);
     }
     replacement.setRotation(original.getRotation());
     const image = await document.embedPng(await base.image.arrayBuffer());
-    if (image.width * image.height > 20_000_000) throw new Error('Redacted page exceeds 20 megapixels.');
-    replacement.drawImage(image, { x: base.x, y: base.y, width: base.width, height: base.height, rotate: degrees(base.rotation) });
-    document.removePage(index); document.insertPage(index, replacement);
+    if (image.width * image.height > 20_000_000)
+      throw new Error('Redacted page exceeds 20 megapixels.');
+    replacement.drawImage(image, {
+      x: base.x,
+      y: base.y,
+      width: base.width,
+      height: base.height,
+      rotate: degrees(base.rotation),
+    });
+    document.removePage(index);
+    document.insertPage(index, replacement);
   }
   if (
     edits.texts &&
@@ -49,29 +69,63 @@ export async function applyPageEdits(
     if (!fontBytes)
       throw new Error('The local Liberation Sans font is required.');
     document.registerFontkit(fontkit);
-    const font = await document.embedFont(fontBytes, { subset: true });
+    const variants =
+      fontBytes instanceof Uint8Array ? { regular: fontBytes } : fontBytes;
+    const fonts = new Map<
+      string,
+      Awaited<ReturnType<PDFDocument['embedFont']>>
+    >();
+    for (const [style, bytes] of Object.entries(variants))
+      fonts.set(style, await document.embedFont(bytes, { subset: true }));
     for (const [key, overlays] of Object.entries(edits.texts)) {
       if (!validIndex(Number(key))) throw new Error('Invalid text page.');
       for (const overlay of overlays) {
         if (!validTextOverlay(overlay))
           throw new Error('Invalid or unsupported text overlay.');
         if (!overlay.text) continue;
-        const hex = Number.parseInt(overlay.color.slice(1), 16);
+        const runs = textRuns(overlay, (value, style) => {
+          const font = fonts.get(fontStyle(style));
+          if (!font) throw new Error('The local font style is missing.');
+          return font.widthOfTextAtSize(value, style.size);
+        });
         const angle = ((overlay.rotation ?? 0) * Math.PI) / 180;
-        for (const [lineIndex, line] of (
-          overlay.lines ?? overlay.text.split('\n')
-        ).entries()) {
-          document.getPage(Number(key)).drawText(line, {
-            x: overlay.x + Math.sin(angle) * lineIndex * overlay.size * 1.2,
-            y: overlay.y - Math.cos(angle) * lineIndex * overlay.size * 1.2,
-            size: overlay.size,
+        const page = document.getPage(Number(key));
+        for (const run of runs) {
+          const font = fonts.get(fontStyle(run.style));
+          if (!font) throw new Error('The local font style is missing.');
+          const hex = Number.parseInt(run.style.color.slice(1), 16);
+          const color = rgb(
+            (hex >> 16) / 255,
+            ((hex >> 8) & 255) / 255,
+            (hex & 255) / 255,
+          );
+          const x =
+            overlay.x + Math.cos(angle) * run.x + Math.sin(angle) * run.y;
+          const y =
+            overlay.y + Math.sin(angle) * run.x - Math.cos(angle) * run.y;
+          if (run.style.underline && run.text) {
+            const offset = run.style.size * 0.12,
+              width = font.widthOfTextAtSize(run.text, run.style.size);
+            page.drawLine({
+              start: {
+                x: x + Math.sin(angle) * offset,
+                y: y - Math.cos(angle) * offset,
+              },
+              end: {
+                x: x + Math.sin(angle) * offset + Math.cos(angle) * width,
+                y: y - Math.cos(angle) * offset + Math.sin(angle) * width,
+              },
+              thickness: Math.max(0.5, run.style.size / 16),
+              color,
+            });
+          }
+          page.drawText(run.text, {
+            x,
+            y,
+            size: run.style.size,
             rotate: degrees(overlay.rotation ?? 0),
             font,
-            color: rgb(
-              (hex >> 16) / 255,
-              ((hex >> 8) & 255) / 255,
-              (hex & 255) / 255,
-            ),
+            color,
           });
         }
       }

@@ -19,7 +19,8 @@ async function open(page, secret) {
     height: 50,
     color: rgb(0, 0, 1),
   });
-  if (secret) p.drawText(secret, { x: 32, y: 120, size: 3, color: rgb(0,0,0) });
+  if (secret)
+    p.drawText(secret, { x: 32, y: 120, size: 3, color: rgb(0, 0, 0) });
   await page.goto('/');
   await page.locator('#pdf-files').setInputFiles({
     name: 'areas.pdf',
@@ -72,13 +73,35 @@ async function draw(page, editor, freehand = false) {
   return at;
 }
 async function confirmRedaction(page) {
-  const prompt = page.getByRole('alertdialog', { name: 'Redact this area?', exact: true });
+  const prompt = page.getByRole('alertdialog', {
+    name: 'Redact this area?',
+    exact: true,
+  });
   await expect(prompt).toBeVisible();
-  await prompt.getByRole('button', { name: 'Redact area', exact: true }).click();
-  await expect(page.getByRole('dialog').getByRole('button', { name: 'Copy selection', exact: true })).toBeDisabled();
-  await expect(page.getByRole('dialog').getByRole('button', { name: 'Rectangle selection', exact: true })).toBeEnabled();
+  await prompt
+    .getByRole('button', { name: 'Redact area', exact: true })
+    .click();
+  await expect(
+    page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Copy selection', exact: true }),
+  ).toBeDisabled();
+  await expect(
+    page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Rectangle selection', exact: true }),
+  ).toBeEnabled();
 }
-async function exportPixels(page, format = 'PNG') {
+async function exportPixels(
+  page,
+  format = 'PNG',
+  coordinates = {
+    original: [60, 70],
+    target: [160, 70],
+    corner: [85, 95],
+    blue: [225, 155],
+  },
+) {
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   await page.getByRole('button', { name: 'Save changes', exact: true }).click();
   await page.locator('#image-format').selectOption(format.toLowerCase());
@@ -90,36 +113,39 @@ async function exportPixels(page, format = 'PNG') {
   const download = page.waitForEvent('download');
   await link.click();
   const bytes = await readFile(await (await download).path());
-  return page.evaluate(async (data) => {
-    const blob = new Blob([
-      Uint8Array.from(atob(data), (c) => c.charCodeAt(0)),
-    ]);
-    const image = await createImageBitmap(blob),
-      canvas = document.createElement('canvas');
-    canvas.width = image.width;
-    canvas.height = image.height;
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(image, 0, 0);
-    image.close();
-    const pixel = (x, y) =>
-      Array.from(
-        ctx.getImageData(
-          Math.floor((x * 150) / 72),
-          Math.floor((y * 150) / 72),
-          1,
-          1,
-        ).data,
+  return page.evaluate(
+    async ({ data, coordinates }) => {
+      const blob = new Blob([
+        Uint8Array.from(atob(data), (c) => c.charCodeAt(0)),
+      ]);
+      const image = await createImageBitmap(blob),
+        canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(image, 0, 0);
+      image.close();
+      const pixel = (x, y) =>
+        Array.from(
+          ctx.getImageData(
+            Math.floor((x * 150) / 72),
+            Math.floor((y * 150) / 72),
+            1,
+            1,
+          ).data,
+        );
+      const result = Object.fromEntries(
+        Object.entries(coordinates).map(([name, [x, y]]) => [
+          name,
+          pixel(x, y),
+        ]),
       );
-    const result = {
-      original: pixel(60, 70),
-      target: pixel(160, 70),
-      corner: pixel(85, 95),
-      blue: pixel(225, 155),
-    };
-    canvas.width = 0;
-    canvas.height = 0;
-    return result;
-  }, bytes.toString('base64'));
+      canvas.width = 0;
+      canvas.height = 0;
+      return result;
+    },
+    { data: bytes.toString('base64'), coordinates },
+  );
 }
 
 test('rectangle selection moves by its border, covers its source, supports undo and exports visual pixels', async ({
@@ -153,7 +179,7 @@ test('rectangle selection moves by its border, covers its source, supports undo 
     .getByRole('button', { name: 'Download edited PDF', exact: true })
     .click();
   const pdfDownload = page.waitForEvent('download');
-  await page.getByRole('link', { name: /Download edited.pdf/ }).click();
+  await page.getByRole('link', { name: 'Download areas (Edited).pdf' }).click();
   const result = await PDFDocument.load(
     await readFile(await (await pdfDownload).path()),
   );
@@ -226,7 +252,10 @@ test('colour sampler uses the visible page and chosen clear colour is included i
 }) => {
   const editor = await open(page);
   await editor
-    .getByRole('button', { name: 'Sample clear colour from page', exact: true })
+    .getByRole('button', {
+      name: 'Sample selection colour from page',
+      exact: true,
+    })
     .click();
   const rect = await editor.locator('.text-stage').boundingBox();
   await page.mouse.click(
@@ -236,7 +265,7 @@ test('colour sampler uses the visible page and chosen clear colour is included i
   await expect
     .poll(async () => {
       const hex = await editor
-        .getByLabel('Clear colour', { exact: true })
+        .getByLabel('Selection colour', { exact: true })
         .inputValue();
       return (
         parseInt(hex.slice(5, 7), 16) >= 253 &&
@@ -419,11 +448,17 @@ test('Ctrl Z and Ctrl Y undo editor drafts and saved workspace edits without und
   await editor.locator('.text-stage').focus();
   await page.keyboard.press('Delete');
   await confirmRedaction(page);
-  await expect(editor.getByRole('button', {name:'Save',exact:true})).toBeEnabled();
+  await expect(
+    editor.getByRole('button', { name: 'Save', exact: true }),
+  ).toBeEnabled();
   await page.keyboard.press('Control+z');
-  await expect(editor.getByRole('button', {name:'Save',exact:true})).toBeDisabled();
+  await expect(
+    editor.getByRole('button', { name: 'Save', exact: true }),
+  ).toBeDisabled();
   await page.keyboard.press('Control+y');
-  await expect(editor.getByRole('button', {name:'Save',exact:true})).toBeEnabled();
+  await expect(
+    editor.getByRole('button', { name: 'Save', exact: true }),
+  ).toBeEnabled();
   await editor.getByRole('button', { name: 'Close', exact: true }).click();
   await editor
     .getByRole('button', { name: 'Save changes', exact: true })
@@ -518,7 +553,7 @@ test('moving a pasted piece reveals the content underneath without a clearing co
   rect = await editor.locator('.text-stage').boundingBox();
   const start = {
     x: rect.x + (rect.width * 195) / 300,
-    y: rect.y + (rect.height * 155) / 200,
+    y: rect.y + (rect.height * 140) / 200,
   };
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
@@ -553,27 +588,173 @@ test('deleting a pasted piece removes only that piece and leaves no document edi
   await expect(editor).toHaveCount(0);
 });
 
-test('redacted PDFs contain only rebuilt pixels, remain redacted on reopen and support undo after saving', async ({page}) => {
-  const secret='PRIVATE_REDACTION_78429';
-  let editor=await open(page,secret);await draw(page,editor);
-  await editor.locator('.text-stage').focus();await page.keyboard.press('Delete');
+test('redacted PDFs contain only rebuilt pixels, remain redacted on reopen and support undo after saving', async ({
+  page,
+}) => {
+  const secret = 'PRIVATE_REDACTION_78429';
+  let editor = await open(page, secret);
+  await draw(page, editor);
+  await editor.locator('.text-stage').focus();
+  await page.keyboard.press('Delete');
   await confirmRedaction(page);
-  await editor.getByRole('button',{name:'Save',exact:true}).click();
-  await expect(editor).toBeVisible();await expect(editor.getByRole('button',{name:'Save',exact:true})).toBeDisabled();
-  await editor.getByRole('button',{name:'Close',exact:true}).click();
-  await page.getByRole('button',{name:'Download edited PDF',exact:true}).click();
-  const downloading=page.waitForEvent('download');await page.getByRole('link',{name:'Download edited.pdf',exact:true}).click();
-  const bytes=await readFile(await(await downloading).path());
-  const pdf=await PDFDocument.load(bytes), resources=pdf.getPage(0).node.Resources();
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(editor).toBeVisible();
+  await expect(
+    editor.getByRole('button', { name: 'Save', exact: true }),
+  ).toBeDisabled();
+  await editor.getByRole('button', { name: 'Close', exact: true }).click();
+  await page
+    .getByRole('button', { name: 'Download edited PDF', exact: true })
+    .click();
+  const downloading = page.waitForEvent('download');
+  await page
+    .getByRole('link', { name: 'Download areas (Edited).pdf', exact: true })
+    .click();
+  const bytes = await readFile(await (await downloading).path());
+  const pdf = await PDFDocument.load(bytes),
+    resources = pdf.getPage(0).node.Resources();
   expect(resources.lookup(PDFName.of('XObject')).asMap().size).toBe(1);
   expect(resources.lookup(PDFName.of('Font')).asMap().size).toBe(0);
-  await page.locator('.page-card').hover();await page.getByRole('button',{name:'Edit page 1',exact:true}).click();editor=page.getByRole('dialog');
+  await page.locator('.page-card').hover();
+  await page.getByRole('button', { name: 'Edit page 1', exact: true }).click();
+  editor = page.getByRole('dialog');
   // Copying after reopening must see the redacted base, not recover original pixels.
-  await draw(page,editor);await editor.locator('.text-stage').focus();await page.keyboard.press('Control+c');
-  const rect=await editor.locator('.text-stage').boundingBox();await page.mouse.move(rect.x+rect.width*160/300,rect.y+rect.height*70/200);await page.keyboard.press('Control+v');
-  const pixels=await exportPixels(page);expect(pixels.target.slice(0,3).every(v=>v>=253)).toBe(true);
+  await draw(page, editor);
+  await editor.locator('.text-stage').focus();
+  await page.keyboard.press('Control+c');
+  const rect = await editor.locator('.text-stage').boundingBox();
+  await page.mouse.move(
+    rect.x + (rect.width * 160) / 300,
+    rect.y + (rect.height * 70) / 200,
+  );
+  await page.keyboard.press('Control+v');
+  const pixels = await exportPixels(page);
+  expect(pixels.target.slice(0, 3).every((v) => v >= 253)).toBe(true);
   // A redacted page can be restored in the workspace with Undo, but exported copies contain only rebuilt pixels.
-  await page.getByRole('group',{name:'Workspace history',exact:true}).getByRole('button',{name:'Undo',exact:true}).click();
-  await page.getByRole('group',{name:'Workspace history',exact:true}).getByRole('button',{name:'Undo',exact:true}).click();
-  await expect(page.getByRole('button',{name:'Download edited PDF',exact:true})).toBeDisabled();
+  await page
+    .getByRole('group', { name: 'Workspace history', exact: true })
+    .getByRole('button', { name: 'Undo', exact: true })
+    .click();
+  await page
+    .getByRole('group', { name: 'Workspace history', exact: true })
+    .getByRole('button', { name: 'Undo', exact: true })
+    .click();
+  await expect(
+    page.getByRole('button', { name: 'Download edited PDF', exact: true }),
+  ).toBeDisabled();
+});
+
+for (const freehand of [false, true])
+  test(`${freehand ? 'freehand' : 'rectangle'} fill uses the shared palette and exports the selected shape`, async ({
+    page,
+  }) => {
+    const editor = await open(page);
+    await draw(page, editor, freehand);
+    await editor
+      .getByRole('button', { name: 'Choose selection colour', exact: true })
+      .click();
+    const palette = editor.getByRole('dialog', {
+      name: 'Selection colour palette',
+      exact: true,
+    });
+    await expect(palette.locator('.colour-swatches button')).toHaveCount(16);
+    await expect(
+      palette.getByRole('button', { name: 'Custom colour...', exact: true }),
+    ).toBeVisible();
+    await palette.getByRole('button', { name: 'Blue', exact: true }).click();
+    await editor
+      .getByRole('button', { name: 'Fill selection', exact: true })
+      .click();
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
+    await expect(editor.locator('.area-layer > g > polygon')).toHaveCount(1);
+    await editor.getByRole('button', { name: 'Undo', exact: true }).click();
+    await expect(editor.locator('.area-layer > g > polygon')).toHaveCount(0);
+    await editor.getByRole('button', { name: 'Redo', exact: true }).click();
+    await expect(editor.locator('.area-layer > g > polygon')).toHaveCount(1);
+    const pixels = await exportPixels(page);
+    expect(pixels.original[2]).toBeGreaterThanOrEqual(253);
+    expect(pixels.original[0]).toBeLessThanOrEqual(2);
+    if (freehand) expect(pixels.corner[0]).toBeGreaterThanOrEqual(253);
+  });
+
+test('redaction follows page rotation and a second deletion uses the rebuilt page', async ({
+  page,
+}) => {
+  const editor = await open(page);
+  await editor
+    .getByRole('button', { name: 'Rotate clockwise', exact: true })
+    .click();
+  const drawRotated = async (left, top, right, bottom) => {
+    await editor
+      .getByRole('button', { name: 'Rectangle selection', exact: true })
+      .click();
+    const rect = await editor.locator('.text-stage').boundingBox();
+    await page.mouse.move(
+      rect.x + (rect.width * left) / 200,
+      rect.y + (rect.height * top) / 300,
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      rect.x + (rect.width * right) / 200,
+      rect.y + (rect.height * bottom) / 300,
+      { steps: 10 },
+    );
+    await page.mouse.up();
+    await expect(
+      editor.getByRole('button', { name: 'Copy selection', exact: true }),
+    ).toBeEnabled();
+  };
+  await drawRotated(100, 30, 160, 90);
+  await editor.locator('.text-stage').focus();
+  await page.keyboard.press('Delete');
+  await confirmRedaction(page);
+  await drawRotated(20, 200, 70, 250);
+  await editor.locator('.text-stage').focus();
+  await page.keyboard.press('Delete');
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
+  await expect(
+    editor.getByRole('button', { name: 'Rectangle selection', exact: true }),
+  ).toBeEnabled();
+  await expect(
+    editor.getByRole('button', { name: 'Copy selection', exact: true }),
+  ).toBeDisabled();
+  const pixels = await exportPixels(page, 'PNG', {
+    red: [130, 60],
+    blue: [45, 225],
+  });
+  expect(pixels.red.slice(0, 3).every((v) => v >= 253)).toBe(true);
+  expect(pixels.blue.slice(0, 3).every((v) => v >= 253)).toBe(true);
+});
+
+test('redaction replaces partially selected boundary pixels completely', async ({
+  page,
+}) => {
+  const editor = await open(page);
+  await editor
+    .getByRole('button', { name: 'Rectangle selection', exact: true })
+    .click();
+  const rect = await editor.locator('.text-stage').boundingBox();
+  await page.mouse.move(
+    rect.x + (rect.width * 30.3) / 300,
+    rect.y + (rect.height * 40.3) / 200,
+  );
+  await page.mouse.down();
+  await page.mouse.move(
+    rect.x + (rect.width * 90.3) / 300,
+    rect.y + (rect.height * 100.3) / 200,
+    { steps: 10 },
+  );
+  await page.mouse.up();
+  await expect(
+    editor.getByRole('button', { name: 'Copy selection', exact: true }),
+  ).toBeEnabled();
+  await editor.locator('.text-stage').focus();
+  await page.keyboard.press('Delete');
+  await confirmRedaction(page);
+  const pixels = await exportPixels(page, 'PNG', {
+    boundary: [30.3, 70],
+    interior: [60, 70],
+  });
+  expect(pixels.boundary.slice(0, 3).every((v) => v >= 253)).toBe(true);
+  expect(pixels.interior.slice(0, 3).every((v) => v >= 253)).toBe(true);
 });

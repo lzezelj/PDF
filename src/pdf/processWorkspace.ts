@@ -1,4 +1,6 @@
+import type { EditorFontBytes } from '../fonts/fontTypes';
 import { PDFDocument } from 'pdf-lib';
+import { documentStem, downloadFilename } from '../files/documentName.ts';
 import { applyPageEdits } from './pageEdits.ts';
 import { pageKey, validateWorkspace, visiblePages } from './workspacePlan.ts';
 import type {
@@ -14,7 +16,7 @@ export type WorkspaceRequest = {
   action: 'extract' | 'pages' | 'edited' | 'merge';
   selected: PageReference[];
   documentId?: string;
-  fontBytes?: Uint8Array;
+  fontBytes?: EditorFontBytes;
 };
 
 export async function processWorkspace(
@@ -85,7 +87,10 @@ export async function processWorkspace(
           ? 'extracted.pdf'
           : action === 'merge'
             ? 'merged.pdf'
-            : 'edited.pdf';
+            : downloadFilename(
+                `${new Set(group.map((page) => page.documentId)).size === 1 ? documentStem(documents.find(({ id }) => id === first.documentId)!) : 'Combined documents'} (Edited)`,
+                'pdf',
+              );
     outputs.push({ name, bytes: new Uint8Array(await output.save()) });
   }
   return outputs;

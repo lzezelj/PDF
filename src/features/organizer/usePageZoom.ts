@@ -65,7 +65,10 @@ export function usePageZoom(
         event.pointerType !== 'mouse' ||
         event.button !== 0 ||
         !event.ctrlKey ||
-        value.current <= 1
+        value.current <= 1 ||
+        (event.target as Element).closest(
+          '.image-resize-handle, .image-rotate-handle',
+        )
       )
         return;
       event.preventDefault();
@@ -186,6 +189,11 @@ export function usePageZoom(
     return () => dialog.removeEventListener('keydown', keyboardZoom);
   }, [viewer]);
   function keyboardZoom(event: KeyboardEvent) {
+    if (
+      Array.from(document.querySelectorAll('dialog[open]')).at(-1) !==
+      viewer.current?.closest('dialog')
+    )
+      return;
     const element = event.target as HTMLElement;
     if (
       !event.ctrlKey &&

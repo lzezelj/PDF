@@ -1,3 +1,4 @@
+import type { EditorFontBytes } from '../fonts/fontTypes';
 import { EncryptedPDFError, PDFDocument } from 'pdf-lib';
 import { applyPageEdits } from './pageEdits.ts';
 import type { PageEdits } from './pageEdits';
@@ -5,7 +6,7 @@ import type { PageEdits } from './pageEdits';
 export async function mergePdfs(
   files: File[],
   edits: (PageEdits | undefined)[] = [],
-  fontBytes?: Uint8Array,
+  fontBytes?: EditorFontBytes,
 ): Promise<Uint8Array> {
   if (files.length < 2) throw new Error('Choose at least two PDFs to merge.');
   const output = await PDFDocument.create();

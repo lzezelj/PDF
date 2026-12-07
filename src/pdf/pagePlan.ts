@@ -1,10 +1,26 @@
+export type TextStyle = {
+  size: number;
+  color: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+};
+export type TextSpan = {
+  start: number;
+  end: number;
+  style: Partial<TextStyle>;
+};
 export type TextOverlay = {
   id: string;
   text: string;
+  spans?: TextSpan[];
   x: number;
   y: number;
   size: number;
   color: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
   rotation?: number;
   width?: number;
   height?: number;

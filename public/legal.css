@@ -6,8 +6,8 @@
   font-display: swap;
 }
 :root {
-  color: #172a30;
-  background: #f5f7f6;
+  color: #f5f7fb;
+  background: #0d1018;
   font-family: 'Toolkit Liberation Sans', system-ui, sans-serif;
   line-height: 1.65;
 }
@@ -31,10 +31,10 @@ h2 {
   margin-top: 2rem;
 }
 a {
-  color: #225c47;
+  color: #78a4ff;
 }
 a:focus-visible {
-  outline: 3px solid #29634f;
+  outline: 3px solid #78a4ff;
   outline-offset: 3px;
 }
 address {
@@ -55,4 +55,12 @@ pre {
   background: #fff;
   padding: 1rem;
   border: 1px solid #d6e0da;
+}
+
+:root {
+  color-scheme: dark;
+}
+pre {
+  background: #151925;
+  border: 1px solid #252b3b;
 }

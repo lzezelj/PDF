@@ -21,10 +21,14 @@ export function useUndoRedoShortcuts(
         event.altKey ||
         target instanceof HTMLInputElement ||
         target instanceof HTMLTextAreaElement ||
-        target.isContentEditable ||
-        target.closest('dialog') !== element.closest('dialog')
+        target.isContentEditable
       )
         return;
+      const ownDialog = element.closest('dialog');
+      const topDialog = Array.from(
+        document.querySelectorAll('dialog[open]'),
+      ).at(-1);
+      if (ownDialog ? topDialog !== ownDialog : !!topDialog) return;
       const key = event.key.toLowerCase();
       if (key !== 'z' && key !== 'y') return;
       event.preventDefault();

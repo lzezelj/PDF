@@ -1,3 +1,6 @@
+import { documentName, outputFilename } from '../../files/documentName';
+import { DownloadLink } from '../../shared/DownloadLink';
+import { useProcessingGuard } from '../../shared/ProcessingProvider';
 import { useUndoRedoShortcuts } from '../../shared/useUndoRedoShortcuts';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { WorkspaceRequest } from '../../pdf/processWorkspace';
@@ -23,17 +26,23 @@ const PagePreviews = lazy(() =>
 type Download = { name: string; url: string };
 type Props = {
   documents: WorkspaceDocument[];
+  onAddPage: (
+    after: PageReference,
+    landscape: boolean,
+    sourceId?: string,
+  ) => Promise<void>;
   disabled: boolean;
   plan: WorkspacePlan;
   canUndo: boolean;
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
-  onChange: (plan: WorkspacePlan) => void;
+  onChange: (plan: WorkspacePlan) => void | Promise<boolean>;
 };
 
 export function SplitPanel({
   documents,
+  onAddPage,
   disabled,
   plan,
   canUndo,
@@ -42,6 +51,7 @@ export function SplitPanel({
   onRedo,
   onChange,
 }: Props) {
+  const guard = useProcessingGuard();
   const [filter, setFilter] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
   const knownDocuments = useRef(new Set<string>());
@@ -53,13 +63,25 @@ export function SplitPanel({
   const [action, setAction] = useState<'extract' | 'pages'>('extract');
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
+  const [outputName, setOutputName] = useState('');
   const [downloads, setDownloads] = useState<Download[]>([]);
-  const resources = useRef<{ worker: Worker | null; urls: string[] }>({
+  const resources = useRef<{
+    worker: Worker | null;
+    urls: string[];
+    release?: () => void;
+  }>({
     worker: null,
     urls: [],
   });
   const documentId = documents.some(({ id }) => id === filter) ? filter : '';
   const pages = visiblePages(plan, documentId);
+  const lastPdfPage = [...pages]
+    .reverse()
+    .find(
+      (page) =>
+        (documents.find(({ id }) => id === page.documentId)?.kind ?? 'pdf') ===
+        'pdf',
+    );
   const activeSelection = pages.filter((page) =>
     selected.includes(pageKey(page)),
   );
@@ -91,6 +113,15 @@ export function SplitPanel({
     ),
   );
   const hasEdits =
+    documents.some(
+      (document) =>
+        document.originalPages !== undefined &&
+        pages.some(
+          (page) =>
+            page.documentId === document.id &&
+            page.index >= document.originalPages!,
+        ),
+    ) ||
     Object.values(plan.edits).some(
       (edits) =>
         edits.deleted.length ||
@@ -104,6 +135,8 @@ export function SplitPanel({
     });
 
   function release() {
+    resources.current.release?.();
+    resources.current.release = undefined;
     resources.current.worker?.terminate();
     resources.current.worker = null;
     resources.current.urls.forEach((url) => URL.revokeObjectURL(url));
@@ -126,10 +159,10 @@ export function SplitPanel({
   }
   function change(next: WorkspacePlan) {
     reset();
-    onChange(next);
+    return onChange(next);
   }
   function edit(documentId: string, value: PageEdits) {
-    change({ ...plan, edits: { ...plan.edits, [documentId]: value } });
+    return change({ ...plan, edits: { ...plan.edits, [documentId]: value } });
   }
   function rotate(page: PageReference) {
     const edits = plan.edits[page.documentId] ?? emptyEdits;
@@ -150,7 +183,10 @@ export function SplitPanel({
     });
   }
   function generate(operation: WorkspaceRequest['action'] = action) {
+    const finish = guard.tryStart();
+    if (!finish) return;
     reset();
+    resources.current.release = finish;
     setWorking(true);
     try {
       const task = new Worker(
@@ -163,13 +199,21 @@ export function SplitPanel({
         try {
           if (!event.data.ok) setError(event.data.error);
           else {
-            const results = event.data.outputs.map(({ name, bytes }) => {
-              const url = URL.createObjectURL(
-                new Blob([bytes], { type: 'application/pdf' }),
-              );
-              resources.current.urls.push(url);
-              return { name, url };
-            });
+            const results = event.data.outputs.map(
+              ({ name: originalName, bytes }, index) => {
+                const name = outputFilename(
+                  originalName,
+                  outputName,
+                  'pdf',
+                  operation === 'pages' ? `page-${index + 1}` : undefined,
+                );
+                const url = URL.createObjectURL(
+                  new Blob([bytes], { type: 'application/pdf' }),
+                );
+                resources.current.urls.push(url);
+                return { name, url };
+              },
+            );
             setDownloads(results);
             if (operation === 'edited' && results[0]) {
               const link = globalThis.document.createElement('a');
@@ -186,6 +230,8 @@ export function SplitPanel({
         } finally {
           task.terminate();
           resources.current.worker = null;
+          resources.current.release?.();
+          resources.current.release = undefined;
           setWorking(false);
         }
       };
@@ -228,35 +274,49 @@ export function SplitPanel({
 
   return (
     <div ref={root} className="split-panel">
-      <h3>Organize pages</h3>
-      <p>
-        {imageOnly
-          ? 'Select images to convert into one combined PDF or separate PDFs, or export them in another image format. '
-          : 'Select previews to extract or split pages. '}
-        Reorder pages across documents in the combined workspace, or filter by
-        source. Originals stay unchanged. Forms, bookmarks, and signatures may
-        not survive editing.
-      </p>
-      <label htmlFor="split-document">Show pages</label>
-      <select
-        id="split-document"
-        value={documentId}
-        disabled={locked || !documents.length}
-        onChange={(event) => {
-          reset();
-          setFilter(event.target.value);
-        }}
-      >
-        <option value="">
-          All documents ({visiblePages(plan).length} pages)
-        </option>
-        {documents.map(({ id, file }) => (
-          <option key={id} value={id}>
-            {file.name} ({visiblePages(plan, id).length} pages)
+      <div className="workspace-heading">
+        <div>
+          <p className="eyebrow">Your workspace</p>
+          <h3>Organize pages</h3>
+        </div>
+        <span className="page-count">
+          {pages.length} {pages.length === 1 ? 'page' : 'pages'}
+        </span>
+      </div>
+      <details className="workspace-help">
+        <summary>How the workspace works</summary>
+        <p>
+          {imageOnly
+            ? 'Select images to convert into one combined PDF or separate PDFs, or export them in another image format. '
+            : 'Select previews to extract or split pages. '}
+          Reorder pages across documents in the combined workspace, or filter by
+          source. Originals stay unchanged. Forms, bookmarks, and signatures may
+          not survive editing.
+        </p>
+      </details>
+      <div className="workspace-filter">
+        <label htmlFor="split-document">Show pages</label>
+        <select
+          id="split-document"
+          value={documentId}
+          disabled={locked || !documents.length}
+          onChange={(event) => {
+            reset();
+            setFilter(event.target.value);
+          }}
+        >
+          <option value="">
+            All documents ({visiblePages(plan).length} pages)
           </option>
-        ))}
-      </select>
-      <div className="page-toolbar">
+          {documents.map((document) => (
+            <option key={document.id} value={document.id}>
+              {documentName(document)} ({visiblePages(plan, document.id).length}{' '}
+              pages)
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="page-toolbar selection-toolbar">
         <div
           role="group"
           aria-label="Workspace history"
@@ -315,6 +375,12 @@ export function SplitPanel({
             selected={activeSelection.map(pageKey)}
             disabled={locked}
             plan={plan}
+            onAddPage={
+              lastPdfPage
+                ? () =>
+                    void onAddPage(pages.at(-1)!, false, lastPdfPage.documentId)
+                : undefined
+            }
             onRotate={rotate}
             onDelete={deletePage}
             onSave={edit}
@@ -333,7 +399,26 @@ export function SplitPanel({
       ) : (
         <p>Add a PDF to organize its pages.</p>
       )}
-      <div className="page-toolbar">
+      <label className="output-name" htmlFor="pdf-output-name">
+        PDF download name
+        <input
+          id="pdf-output-name"
+          aria-label="PDF download name"
+          value={outputName}
+          placeholder="Automatic filename"
+          maxLength={160}
+          disabled={locked}
+          onChange={(event) => {
+            reset();
+            setOutputName(event.target.value);
+          }}
+        />
+        <span className="muted">
+          Used for edited PDFs and selected-page exports. Split PDFs get
+          numbered filenames.
+        </span>
+      </label>
+      <div className="page-toolbar edited-download">
         <button
           type="button"
           disabled={locked || !hasEdits || !pages.length}
@@ -346,62 +431,66 @@ export function SplitPanel({
           document filter. Undo/Redo covers the shared workspace.
         </span>
       </div>
-      <label htmlFor="page-action">Action on selected pages</label>
-      <select
-        id="page-action"
-        value={action}
-        disabled={locked}
-        onChange={(event) => {
-          reset();
-          setAction(event.target.value as 'extract' | 'pages');
-        }}
-      >
-        <option value="extract">
-          {imageOnly
-            ? 'Convert selected images into one PDF'
-            : 'Extract selected pages into one PDF'}
-        </option>
-        <option value="pages">
-          {imageOnly
-            ? 'Convert each selected image into a separate PDF'
-            : 'Split: one PDF per selected page'}
-        </option>
-      </select>
-      <button
-        type="button"
-        disabled={locked || !activeSelection.length}
-        onClick={() => generate()}
-      >
-        Generate PDFs
-      </button>
-      {working && (
-        <button type="button" onClick={reset}>
-          Cancel
-        </button>
-      )}
-      <p role="status">
-        {working
-          ? 'Processing locally…'
-          : downloads.length
-            ? `${downloads.length} PDF downloads ready.`
-            : ''}
-      </p>
-      {error && <p role="alert">{error}</p>}
-      <ul>
-        {downloads.map(({ name, url }) => (
-          <li key={url}>
-            <a href={url} download={name}>
-              Download {name}
-            </a>
-          </li>
-        ))}
-      </ul>
-      <ImageConversions
-        documents={documents}
-        selected={activeSelection}
-        plan={plan}
-        disabled={locked}
-      />
+      <div className="export-grid">
+        <section className="export-card" aria-label="PDF export">
+          <h3>Export PDF</h3>
+          <label htmlFor="page-action">Action on selected pages</label>
+          <select
+            id="page-action"
+            value={action}
+            disabled={locked}
+            onChange={(event) => {
+              reset();
+              setAction(event.target.value as 'extract' | 'pages');
+            }}
+          >
+            <option value="extract">
+              {imageOnly
+                ? 'Convert selected images into one PDF'
+                : 'Extract selected pages into one PDF'}
+            </option>
+            <option value="pages">
+              {imageOnly
+                ? 'Convert each selected image into a separate PDF'
+                : 'Split: one PDF per selected page'}
+            </option>
+          </select>
+          <button
+            type="button"
+            disabled={locked || !activeSelection.length}
+            className="primary-button"
+            onClick={() => generate()}
+          >
+            Generate PDFs
+          </button>
+          {working && (
+            <button type="button" onClick={reset}>
+              Cancel
+            </button>
+          )}
+          <p role="status">
+            {working
+              ? 'Processing locally…'
+              : downloads.length
+                ? `${downloads.length} PDF downloads ready.`
+                : ''}
+          </p>
+          {error && <p role="alert">{error}</p>}
+          <ul>
+            {downloads.map(({ name, url }) => (
+              <li key={url}>
+                <DownloadLink key={url} url={url} name={name} />
+              </li>
+            ))}
+          </ul>
+        </section>
+        <ImageConversions
+          documents={documents}
+          selected={activeSelection}
+          plan={plan}
+          disabled={locked}
+        />
+      </div>
     </div>
   );
 }

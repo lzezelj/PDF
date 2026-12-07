@@ -1,3 +1,4 @@
+import { ConfirmDialog } from '../../shared/ConfirmDialog';
 import { useUndoRedoShortcuts } from '../../shared/useUndoRedoShortcuts';
 import { useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
@@ -32,7 +33,7 @@ export function PageEditor({
   canDelete: boolean;
   sourceName?: string;
   onClose: () => void;
-  onSave: (value: PageEdits) => void;
+  onSave: (value: PageEdits) => void | Promise<boolean>;
 }) {
   const initial = useRef({
     rotation: edits.rotations[index] ?? 0,
@@ -44,22 +45,31 @@ export function PageEditor({
   const [history, setHistory] = useState(() => createHistory(initial.current));
   const [saved, setSaved] = useState(initial.current);
   const [saveStatus, setSaveStatus] = useState('');
+  const [restorePrompt, setRestorePrompt] = useState(false);
+  const [restoreVersion, setRestoreVersion] = useState(0);
+  const [processing, setProcessing] = useState(false);
+  const [saving, setSaving] = useState(false);
   const savePrompt = useRef<HTMLDialogElement>(null);
   const [confirmClose, setConfirmClose] = useState(false);
   const draft = history.present;
   const validDraft =
-    draft.texts.every(validTextOverlay) && draft.areas.every(validArea) && (!draft.redaction || (validArea(draft.redaction) && !!draft.redaction.image));
+    draft.texts.every(validTextOverlay) &&
+    draft.areas.every(validArea) &&
+    (!draft.redaction ||
+      (validArea(draft.redaction) && !!draft.redaction.image));
   const dirty =
     draft.rotation !== saved.rotation ||
     draft.deleted !== saved.deleted ||
     JSON.stringify(draft.texts) !== JSON.stringify(saved.texts) ||
-    JSON.stringify(draft.areas) !== JSON.stringify(saved.areas) || draft.redaction?.id !== saved.redaction?.id;
+    JSON.stringify(draft.areas) !== JSON.stringify(saved.areas) ||
+    draft.redaction?.id !== saved.redaction?.id;
   const dialog = useRef<HTMLDialogElement>(null);
   useUndoRedoShortcuts(
     dialog,
     () => setHistory(undoHistory),
     () => setHistory(redoHistory),
-    disabled || confirmClose,
+    disabled || confirmClose || restorePrompt || processing,
+    true,
   );
   const keepEditing = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -82,30 +92,46 @@ export function PageEditor({
     const previous = globalThis.document.activeElement;
     element.showModal();
     keepEditing.current?.focus();
-    return () => { element.close(); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
+    return () => {
+      element.close();
+      if (previous instanceof HTMLElement && previous.isConnected)
+        previous.focus();
+    };
   }, [confirmClose]);
 
   function requestClose() {
+    if (saving) return;
     if (dirty) setConfirmClose(true);
     else onClose();
   }
-  function save(close = false) {
-    if (disabled || !validDraft) return;
-    if (!dirty) { if (close) onClose(); return; }
-    const next = { ...draft, texts: draft.texts.filter(text => text.text.trim()) };
+  async function save(close = false) {
+    if (disabled || processing || saving || !validDraft) return;
+    if (!dirty) {
+      if (close) onClose();
+      return;
+    }
+    const next = {
+      ...draft,
+      texts: draft.texts.filter((text) => text.text.trim()),
+    };
     const redactions = { ...edits.redactions };
     delete redactions[index];
     if (next.redaction) redactions[index] = next.redaction;
-    onSave({
+    setSaving(true);
+    const result = await onSave({
       ...edits,
       rotations: { ...edits.rotations, [index]: next.rotation },
-      deleted: next.deleted ? [...new Set([...edits.deleted, index])] : edits.deleted,
+      deleted: next.deleted
+        ? [...new Set([...edits.deleted, index])]
+        : edits.deleted,
       areas: { ...edits.areas, [index]: next.areas },
       redactions,
       texts: { ...edits.texts, [index]: next.texts },
     });
+    setSaving(false);
+    if (result === false) return;
     setSaved(next);
-    setHistory(previous => ({ ...previous, present: next }));
+    setHistory((previous) => ({ ...previous, present: next }));
     setSaveStatus('Changes saved to the workspace.');
     if (close || next.deleted) onClose();
   }
@@ -113,14 +139,26 @@ export function PageEditor({
     const element = dialog.current;
     if (!element) return;
     const keydown = (event: KeyboardEvent) => {
-      if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.key.toLowerCase() !== 's') return;
-      event.preventDefault(); event.stopPropagation();
-      const activeDialog = (event.target as HTMLElement).closest('dialog');
-      if (activeDialog !== dialog.current && activeDialog !== savePrompt.current) return;
+      if (
+        (!event.ctrlKey && !event.metaKey) ||
+        event.altKey ||
+        event.key.toLowerCase() !== 's'
+      )
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+      const activeDialog = Array.from(
+        globalThis.document.querySelectorAll('dialog[open]'),
+      ).at(-1);
+      if (
+        activeDialog !== dialog.current &&
+        activeDialog !== savePrompt.current
+      )
+        return;
       save(confirmClose);
     };
-    element.addEventListener('keydown', keydown);
-    return () => element.removeEventListener('keydown', keydown);
+    globalThis.document.addEventListener('keydown', keydown);
+    return () => globalThis.document.removeEventListener('keydown', keydown);
   });
   function updateTexts(texts: TextOverlay[]) {
     setHistory((previous) =>
@@ -128,7 +166,14 @@ export function PageEditor({
     );
   }
   function redact(redaction: AreaOverlay) {
-    setHistory(previous => commitHistory(previous, { ...previous.present, redaction, texts: [], areas: [] }));
+    setHistory((previous) =>
+      commitHistory(previous, {
+        ...previous.present,
+        redaction,
+        texts: [],
+        areas: [],
+      }),
+    );
   }
   function updateAreas(areas: AreaOverlay[]) {
     setHistory((previous) =>
@@ -146,107 +191,209 @@ export function PageEditor({
         else requestClose();
       }}
     >
+      {restorePrompt && (
+        <ConfirmDialog
+          title="Restore original page?"
+          confirmLabel="Restore page"
+          disabled={disabled || processing}
+          onCancel={() => setRestorePrompt(false)}
+          onConfirm={() => {
+            if (disabled || processing) return;
+            setHistory((previous) =>
+              commitHistory(previous, {
+                rotation: 0,
+                deleted: false,
+                texts: [],
+                areas: [],
+                redaction: undefined,
+              }),
+            );
+            setRestoreVersion((value) => value + 1);
+            setRestorePrompt(false);
+            setSaveStatus(
+              'Original page restored in the draft. Save to apply it to the workspace.',
+            );
+          }}
+        >
+          <p>
+            All changes to this page will be reset, including saved and unsaved
+            rotations, added text, fills and redactions. Other pages stay
+            unchanged.
+          </p>
+          <p>
+            Previously redacted information will become visible again. Save to
+            apply this reset to the workspace; Undo can restore the edits.
+          </p>
+        </ConfirmDialog>
+      )}
       <div className="editor-header">
         <div className="editor-title">
           <h2 id="page-editor-title">Edit page {pageNumber}</h2>
           {sourceName && <p className="editor-source muted">{sourceName}</p>}
         </div>
-        <IconButton label="Close" icon="close" onClick={requestClose} />
+        <IconButton
+          label="Close"
+          icon="close"
+          disabled={saving}
+          onClick={requestClose}
+        />
       </div>
       {confirmClose && (
-        <dialog ref={savePrompt} className="save-prompt-dialog" role="alertdialog" aria-labelledby="save-prompt-title" aria-describedby="save-prompt-description"
-          onCancel={event => { event.preventDefault(); event.stopPropagation(); setConfirmClose(false); }}>
+        <dialog
+          ref={savePrompt}
+          className="save-prompt-dialog"
+          role="alertdialog"
+          aria-labelledby="save-prompt-title"
+          aria-describedby="save-prompt-description"
+          onCancel={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            setConfirmClose(false);
+          }}
+        >
           <h3 id="save-prompt-title">Save your changes?</h3>
-          {!validDraft && <p role="alert">Choose Keep editing to fix invalid or unsupported text before saving.</p>}
-          <p id="save-prompt-description">Save changes to the workspace or discard changes since your last save. Your original file stays unchanged.</p>
+          {!validDraft && (
+            <p role="alert">
+              Choose Keep editing to fix invalid or unsupported text before
+              saving.
+            </p>
+          )}
+          <p id="save-prompt-description">
+            Save changes to the workspace or discard changes since your last
+            save. Your original file stays unchanged.
+          </p>
           <div className="page-toolbar">
-            <button type="button" disabled={disabled || !validDraft} onClick={() => save(true)}>Save changes</button>
-            <button type="button" className="danger" onClick={onClose}>Discard changes</button>
-            <button ref={keepEditing} type="button" onClick={() => setConfirmClose(false)}>Keep editing</button>
+            <button
+              type="button"
+              disabled={disabled || processing || !validDraft}
+              onClick={() => save(true)}
+            >
+              Save changes
+            </button>
+            <button
+              type="button"
+              className="danger"
+              disabled={saving}
+              onClick={onClose}
+            >
+              Discard changes
+            </button>
+            <button
+              ref={keepEditing}
+              disabled={saving}
+              type="button"
+              onClick={() => setConfirmClose(false)}
+            >
+              Keep editing
+            </button>
           </div>
         </dialog>
       )}
-        <div className="editor-body">
-          <div className="editor-toolbar">
-            <div
-              className="editor-tool-group"
-              role="group"
-              aria-label="Editor history"
-            >
-              <IconButton
-                label="Undo"
-                icon="undo"
-                disabled={disabled || !history.past.length}
-                onClick={() => setHistory(undoHistory)}
-              />
-              <IconButton
-                label="Redo"
-                icon="redo"
-                disabled={disabled || !history.future.length}
-                onClick={() => setHistory(redoHistory)}
-              />
-              <IconButton label="Save" title="Save to workspace (Ctrl+S)" icon="save" disabled={disabled || !dirty || !validDraft} onClick={() => save()} />
-            </div>
-            <div
-              className="editor-tool-group"
-              role="group"
-              aria-label="Page editing tools"
-            >
-              <IconButton
-                label="Rotate clockwise"
-                icon="rotate"
-                disabled={disabled || draft.deleted}
-                onClick={() =>
-                  setHistory((previous) =>
-                    commitHistory(previous, {
-                      ...previous.present,
-                      rotation: (previous.present.rotation + 90) % 360,
-                    }),
-                  )
-                }
-              />
-              <IconButton
-                label="Delete page"
-                icon="delete"
-                className="danger"
-                disabled={disabled || !canDelete || draft.deleted}
-                onClick={() =>
-                  setHistory((previous) =>
-                    commitHistory(previous, {
-                      ...previous.present,
-                      deleted: true,
-                    }),
-                  )
-                }
-              />
-            </div>
-          </div>
-          {draft.deleted ? (
-            <p role="status" className="deleted-page-notice">
-              This page will be deleted when you save. Use Undo to restore it.
-            </p>
-          ) : (
-            <TextBoxEditor
-              key={`${index}-${draft.rotation}`}
-              document={document}
-              index={index}
-              rotation={draft.rotation}
-              texts={draft.texts}
-              areas={draft.areas}
-              redaction={draft.redaction}
-              onRedact={redact}
-              onAreasChange={updateAreas}
-              disabled={disabled}
-              onChange={updateTexts}
+      <div className="editor-body">
+        <div className="editor-toolbar">
+          <div
+            className="editor-tool-group"
+            role="group"
+            aria-label="Editor history"
+          >
+            <IconButton
+              label="Undo"
+              icon="undo"
+              disabled={disabled || processing || !history.past.length}
+              onClick={() => setHistory(undoHistory)}
             />
-          )}
-          <footer className="editor-status muted">
-            Edits stay pending until you save to the workspace. Overlays and page
-            movement are visual edits. Deleting a fresh selection rebuilds this page as a redacted image; originals and Undo history remain in memory.{' '}
-            {!canDelete && 'Keep at least one page in the PDF.'}
-          </footer>
+            <IconButton
+              label="Redo"
+              icon="redo"
+              disabled={disabled || processing || !history.future.length}
+              onClick={() => setHistory(redoHistory)}
+            />
+            <IconButton
+              label="Save"
+              title="Save to workspace (Ctrl+S)"
+              icon="save"
+              disabled={disabled || processing || !dirty || !validDraft}
+              onClick={() => save()}
+            />
+          </div>
+          <div
+            className="editor-tool-group"
+            role="group"
+            aria-label="Page editing tools"
+          >
+            <IconButton
+              label="Restore original"
+              icon="restore"
+              disabled={disabled || processing}
+              onClick={() => setRestorePrompt(true)}
+            />
+            <IconButton
+              label="Rotate clockwise"
+              icon="rotate"
+              disabled={disabled || processing || draft.deleted}
+              onClick={() =>
+                setHistory((previous) =>
+                  commitHistory(previous, {
+                    ...previous.present,
+                    rotation: (previous.present.rotation + 90) % 360,
+                  }),
+                )
+              }
+            />
+            <IconButton
+              label="Delete page"
+              icon="delete"
+              className="danger"
+              disabled={disabled || processing || !canDelete || draft.deleted}
+              onClick={() =>
+                setHistory((previous) =>
+                  commitHistory(previous, {
+                    ...previous.present,
+                    deleted: true,
+                  }),
+                )
+              }
+            />
+          </div>
         </div>
-      <p className="sr-only" role="status">{saveStatus}</p>
+        {draft.deleted ? (
+          <p role="status" className="deleted-page-notice">
+            This page will be deleted when you save. Use Undo to restore it.
+          </p>
+        ) : (
+          <TextBoxEditor
+            key={`${index}-${draft.rotation}-${restoreVersion}`}
+            document={document}
+            index={index}
+            rotation={draft.rotation}
+            texts={draft.texts}
+            areas={draft.areas}
+            redaction={draft.redaction}
+            onRedact={redact}
+            onProcessingChange={setProcessing}
+            onAreasChange={updateAreas}
+            disabled={disabled}
+            onChange={updateTexts}
+          />
+        )}
+        <footer className="editor-status muted">
+          <details>
+            <summary>
+              Editing notes
+              {!canDelete && ' ? Keep at least one page in the PDF'}
+            </summary>
+            <p>
+              Save applies edits to the workspace; it does not overwrite your
+              original file. Overlays, fills and movement are visual edits.
+              Deleting a fresh selection rebuilds this page as a redacted image;
+              originals and Undo history remain in memory.
+            </p>
+          </details>
+        </footer>
+      </div>
+      <p className="sr-only" role="status">
+        {saveStatus}
+      </p>
     </dialog>
   );
 }

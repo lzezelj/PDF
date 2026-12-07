@@ -39,9 +39,15 @@ for (const origin of ['http://127.0.0.1:4173', 'http://127.0.0.1:4174']) {
       ).toBeVisible();
       if (label === 'Privacy') {
         await expect(modal).toContainText(
-          'does not read or write the system clipboard',
+          'does not read clipboard contents in the background',
         );
         await expect(modal).toContainText('visual area selections');
+        await expect(modal).toContainText('Redaction affects exported copies');
+        await expect(modal).toContainText('Undo history');
+        await expect(modal).toContainText(
+          'Restore original uses the source retained in memory',
+        );
+        await expect(modal).toContainText('25,000,000 bytes');
       }
       if (label === 'Software licenses') {
         await modal

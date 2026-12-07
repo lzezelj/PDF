@@ -1,3 +1,4 @@
+import { documentName } from '../../files/documentName';
 import { useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy, PDFDocumentLoadingTask } from 'pdfjs-dist';
 import {
@@ -39,9 +40,10 @@ type Props = {
   disabled: boolean;
   plan: WorkspacePlan;
   onToggle: (page: PageReference) => void;
+  onAddPage?: () => void;
   onRotate: (page: PageReference) => void;
   onDelete: (page: PageReference) => void;
-  onSave: (documentId: string, value: PageEdits) => void;
+  onSave: (documentId: string, value: PageEdits) => void | Promise<boolean>;
   onReorder: (pages: PageReference[]) => void;
 };
 
@@ -53,6 +55,7 @@ export function PagePreviews({
   plan,
   onToggle,
   onRotate,
+  onAddPage,
   onDelete,
   onSave,
   onReorder,
@@ -135,6 +138,7 @@ export function PagePreviews({
     }),
   );
   const numberOf = (page: PageReference) =>
+    byId.get(page.documentId)?.pageNumbers?.[page.index] ??
     (documentNumbers.get(page.documentId) ?? 1) + page.index;
   function label(page: PageReference) {
     return `Page ${numberOf(page)}`;
@@ -143,14 +147,17 @@ export function PagePreviews({
   const editingPreview = editing ? previews[editing.documentId] : undefined;
   return (
     <>
-      <p className="muted">
-        Click to select. Drag a thumbnail to reorder; on touch, hold briefly
-        before dragging. With a keyboard, Space selects; Enter picks up, arrow
-        keys move, Enter drops, and Escape cancels.
-      </p>
+      <details className="page-order-help">
+        <summary>Selection &amp; reordering</summary>
+        <p className="muted">
+          Click to select. Drag a thumbnail to reorder; on touch, hold briefly
+          before dragging. With a keyboard, Space selects; Enter picks up, arrow
+          keys move, Enter drops, and Escape cancels.
+        </p>
+      </details>
       {Object.entries(errors).map(([id, message]) => (
         <p role="alert" key={id}>
-          {byId.get(id)?.file.name}: {message}
+          {byId.get(id) ? documentName(byId.get(id)!) : ''}: {message}
         </p>
       ))}
       <DndContext
@@ -184,13 +191,15 @@ export function PagePreviews({
                 key={pageKey(page)}
                 page={page}
                 document={previews[page.documentId]}
-                sourceName={byId.get(page.documentId)?.file.name ?? ''}
+                sourceName={documentName(byId.get(page.documentId)!)}
                 label={label(page)}
                 pageNumber={numberOf(page)}
                 selected={selected.includes(pageKey(page))}
                 texts={plan.edits[page.documentId]?.texts?.[page.index]}
                 areas={plan.edits[page.documentId]?.areas?.[page.index]}
-                redaction={plan.edits[page.documentId]?.redactions?.[page.index]}
+                redaction={
+                  plan.edits[page.documentId]?.redactions?.[page.index]
+                }
                 disabled={disabled}
                 onToggle={() => onToggle(page)}
                 rotation={
@@ -203,6 +212,18 @@ export function PagePreviews({
                 previewFailed={Boolean(errors[page.documentId])}
               />
             ))}
+            {onAddPage && (
+              <button
+                type="button"
+                className="add-page-tile"
+                aria-label="Add blank page"
+                title="Add a portrait A4 page at the end"
+                disabled={disabled || Boolean(dragging)}
+                onClick={onAddPage}
+              >
+                <span aria-hidden="true">+</span>
+              </button>
+            )}
           </div>
         </SortableContext>
         <DragOverlay dropAnimation={null}>
@@ -213,7 +234,11 @@ export function PagePreviews({
                   <PageCanvas
                     document={previews[activePage.documentId]}
                     index={activePage.index}
-                    redaction={plan.edits[activePage.documentId]?.redactions?.[activePage.index]}
+                    redaction={
+                      plan.edits[activePage.documentId]?.redactions?.[
+                        activePage.index
+                      ]
+                    }
                     areas={
                       plan.edits[activePage.documentId]?.areas?.[
                         activePage.index
@@ -234,7 +259,7 @@ export function PagePreviews({
               </div>
               <PageCaption
                 pageNumber={numberOf(activePage)}
-                sourceName={byId.get(activePage.documentId)?.file.name ?? ''}
+                sourceName={documentName(byId.get(activePage.documentId)!)}
                 selected={selected.includes(pageKey(activePage))}
               />
             </div>
@@ -247,7 +272,7 @@ export function PagePreviews({
           document={editingPreview}
           index={editing.index}
           pageNumber={numberOf(editing)}
-          sourceName={byId.get(editing.documentId)?.file.name}
+          sourceName={documentName(byId.get(editing.documentId)!)}
           edits={plan.edits[editing.documentId] ?? emptyEdits}
           disabled={disabled}
           canDelete={visiblePages(plan, editing.documentId).length > 1}

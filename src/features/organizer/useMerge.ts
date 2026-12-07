@@ -1,8 +1,11 @@
+import { useProcessingGuard } from '../../shared/ProcessingProvider';
 import { useEffect, useRef, useState } from 'react';
 import type { MergeRequest, MergeResponse } from '../../workers/merge.types';
 import { getEditorFontBytes } from '../../fonts/editorFont';
 
 export function useMerge() {
+  const guard = useProcessingGuard();
+  const jobRelease = useRef<(() => void) | null>(null);
   const worker = useRef<Worker | null>(null);
   const url = useRef<string | null>(null);
   const [download, setDownload] = useState<string | null>(null);
@@ -10,6 +13,8 @@ export function useMerge() {
   const [error, setError] = useState<string | null>(null);
 
   function reset() {
+    jobRelease.current?.();
+    jobRelease.current = null;
     worker.current?.terminate();
     worker.current = null;
     if (url.current) URL.revokeObjectURL(url.current);
@@ -21,6 +26,7 @@ export function useMerge() {
 
   useEffect(
     () => () => {
+      jobRelease.current?.();
       worker.current?.terminate();
       if (url.current) URL.revokeObjectURL(url.current);
     },
@@ -31,7 +37,10 @@ export function useMerge() {
     documents: MergeRequest['documents'],
     plan: MergeRequest['plan'],
   ) {
+    const release = guard.tryStart();
+    if (!release) return;
     reset();
+    jobRelease.current = release;
     setMerging(true);
     try {
       const task = new Worker(
@@ -55,6 +64,8 @@ export function useMerge() {
         } finally {
           task.terminate();
           worker.current = null;
+          jobRelease.current?.();
+          jobRelease.current = null;
           setMerging(false);
         }
       };

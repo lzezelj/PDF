@@ -1,3 +1,4 @@
+import { documentStem } from '../files/documentName';
 import type { PDFDocumentProxy, PDFDocumentLoadingTask } from 'pdfjs-dist';
 import type {
   PageReference,
@@ -76,12 +77,14 @@ export async function convertPages(
         canvas.height = height;
         const context = canvas.getContext('2d');
         if (!context) throw new Error('Could not create an image preview.');
-        const render = redaction ? undefined : page.render({
-          canvas,
-          canvasContext: context,
-          viewport,
-          background: format === 'jpg' ? background : 'rgba(0,0,0,0)',
-        });
+        const render = redaction
+          ? undefined
+          : page.render({
+              canvas,
+              canvasContext: context,
+              viewport,
+              background: format === 'jpg' ? background : 'rgba(0,0,0,0)',
+            });
         const cancel = () => render?.cancel();
         signal.addEventListener('abort', cancel, { once: true });
         try {
@@ -119,8 +122,10 @@ export async function convertPages(
         }
       }
       signal.throwIfAborted();
-      const stem = document.file.name.replace(/\.[^.]+$/, '') || 'image';
-      const pageNumber = (document.firstPageNumber ?? 1) + reference.index;
+      const stem = documentStem(document);
+      const pageNumber =
+        document.pageNumbers?.[reference.index] ??
+        (document.firstPageNumber ?? 1) + reference.index;
       outputs.push({ name: `${stem}-page-${pageNumber}.${format}`, bytes });
     }
     return outputs;

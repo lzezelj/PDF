@@ -986,7 +986,7 @@ SOFTWARE.
 
 ========================================================================
 
-Liberation Sans Regular 2.1.5 (SIL Open Font License 1.1)
+Liberation Sans Regular 2.1.5, Bold, Italic and Bold Italic (SIL Open Font License 1.1)
 
 Digitized data copyright (c) 2010 Google Corporation
 	with Reserved Font Arimo, Tinos and Cousine.

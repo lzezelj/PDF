@@ -1,3 +1,13 @@
+import { RichTextInput } from './RichTextInput';
+import type { TextRange } from './RichTextInput';
+import {
+  formatRange,
+  formatBox,
+  styleAt,
+  layoutRichText,
+} from '../../pdf/richText';
+import type { TextStyle } from '../../pdf/pagePlan';
+import { canvasFont } from '../../fonts/fontTypes';
 import { useAreaSelection } from './useAreaSelection';
 import { useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
@@ -6,7 +16,7 @@ import { textSupported } from '../../pdf/textOverlays';
 import { wrapText } from '../../pdf/textLayout';
 import { resizeTextBox } from '../../pdf/textBoxResize';
 import type { ResizeHandle } from '../../pdf/textBoxResize';
-import { editorFontFamily, ensureEditorFont } from '../../fonts/editorFont';
+import { ensureEditorFont } from '../../fonts/editorFont';
 import { PageCanvas } from './PageCanvas';
 import { ColourPicker } from './ColourPicker';
 import { usePageZoom } from './usePageZoom';
@@ -36,6 +46,7 @@ type Props = {
   areas: AreaOverlay[];
   redaction?: AreaOverlay;
   onRedact: (base: AreaOverlay) => void;
+  onProcessingChange: (busy: boolean) => void;
   onAreasChange: (areas: AreaOverlay[]) => void;
   disabled: boolean;
   onChange: (texts: TextOverlay[]) => void;
@@ -50,6 +61,7 @@ export function TextBoxEditor({
   areas,
   redaction,
   onRedact,
+  onProcessingChange,
   onAreasChange,
   disabled,
   onChange,
@@ -57,10 +69,16 @@ export function TextBoxEditor({
   const [viewport, setViewport] = useState<Viewport | null>(null);
   const [available, setAvailable] = useState({ width: 0, height: 0 });
   const [mode, setMode] = useState(false);
+  const [range, setRange] = useState<(TextRange & { id: string }) | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [fontSize, setFontSize] = useState(24);
   const [sizeInput, setSizeInput] = useState('24');
   const [angleInput, setAngleInput] = useState('0');
+  const [formatting, setFormatting] = useState({
+    bold: false,
+    italic: false,
+    underline: false,
+  });
   const [color, setColor] = useState('#000000');
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
@@ -86,6 +104,8 @@ export function TextBoxEditor({
     areas,
     redaction,
     onRedact,
+    onBusyChange: onProcessingChange,
+    canSelectImage: !mode,
     disabled,
     onChange: onAreasChange,
     onActivate: () => {
@@ -141,6 +161,23 @@ export function TextBoxEditor({
     }
   }, [zoom, available.width, available.height]);
   const active = texts.find((text) => text.id === selected);
+  const selectedRange =
+    active && range?.id === active.id && range.end > range.start ? range : null;
+  const currentStyle = active
+    ? styleAt(active, selectedRange?.start ?? 0)
+    : null;
+  const pressed = (style: 'bold' | 'italic' | 'underline') =>
+    active
+      ? selectedRange
+        ? Array.from(
+            { length: selectedRange.end - selectedRange.start },
+            (_, i) => styleAt(active, selectedRange.start + i)[style],
+          ).every(Boolean)
+        : Array.from(
+            { length: Math.max(1, active.text.length) },
+            (_, i) => styleAt(active, i)[style],
+          ).every(Boolean)
+      : formatting[style];
   const angleOf = (text: TextOverlay) =>
     normaliseAngle((viewport?.rotation ?? 0) - (text.rotation ?? 0));
   const selectedPreview = preview?.id === selected ? preview : active;
@@ -165,13 +202,13 @@ export function TextBoxEditor({
   }
 
   useEffect(
-    () => setSizeInput(String(active?.size ?? fontSize)),
-    [selected, active?.size, fontSize],
+    () => setSizeInput(String(currentStyle?.size ?? fontSize)),
+    [selected, currentStyle?.size, fontSize],
   );
   function layout(overlay: TextOverlay): TextOverlay {
     const canvas = globalThis.document.createElement('canvas');
     const context = canvas.getContext('2d')!;
-    context.font = `${overlay.size}px "${editorFontFamily}"`;
+    context.font = canvasFont(overlay);
     const width = Math.max(
       24,
       overlay.width ??
@@ -188,7 +225,12 @@ export function TextBoxEditor({
       lines,
       height: Math.max(
         overlay.height ?? 0,
-        lines.length * overlay.size * 1.2 + 2 * (overlay.padding ?? 0),
+        overlay.spans?.length
+          ? layoutRichText({ ...overlay, width }, (value, style) => {
+              context.font = canvasFont(style);
+              return context.measureText(value).width;
+            }).height
+          : lines.length * overlay.size * 1.2 + 2 * (overlay.padding ?? 0),
       ),
     };
   }
@@ -221,6 +263,7 @@ export function TextBoxEditor({
       x: px,
       y: py,
       size: fontSize,
+      ...formatting,
       color,
       width: Math.max(24, width),
       height,
@@ -232,11 +275,22 @@ export function TextBoxEditor({
     setMode(false);
     onChange([...texts, overlay]);
   }
-  function changeStyle(patch: Partial<TextOverlay>) {
+  function changeStyle(patch: Partial<TextStyle>) {
     if (active)
       onChange(
         texts.map((text) =>
-          text.id === active.id ? layout({ ...text, ...patch }) : text,
+          text.id === active.id
+            ? layout(
+                selectedRange
+                  ? formatRange(
+                      text,
+                      selectedRange.start,
+                      selectedRange.end,
+                      patch,
+                    )
+                  : formatBox(text, patch),
+              )
+            : text,
         ),
       );
   }
@@ -251,6 +305,7 @@ export function TextBoxEditor({
     event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
     setSelected(overlay.id);
+    setRange(null);
     if (kind === 'move')
       (event.currentTarget.closest('.text-box') as HTMLElement).focus();
     else event.currentTarget.focus();
@@ -436,6 +491,24 @@ export function TextBoxEditor({
                 setSelected(null);
               }}
             />
+            {(['bold', 'italic', 'underline'] as const).map((style) => (
+              <IconButton
+                key={style}
+                label={style[0].toUpperCase() + style.slice(1)}
+                icon={style}
+                aria-pressed={pressed(style)}
+                onMouseDown={(event) => event.preventDefault()}
+                disabled={disabled || !ready}
+                onClick={() => {
+                  const value = !pressed(style);
+                  setFormatting((previous) => ({
+                    ...previous,
+                    [style]: value,
+                  }));
+                  changeStyle({ [style]: value });
+                }}
+              />
+            ))}
             <label>
               Size{' '}
               <input
@@ -445,7 +518,9 @@ export function TextBoxEditor({
                 max="144"
                 value={sizeInput}
                 disabled={disabled || !ready}
-                onBlur={() => setSizeInput(String(active?.size ?? fontSize))}
+                onBlur={() =>
+                  setSizeInput(String(currentStyle?.size ?? fontSize))
+                }
                 onChange={(event) => {
                   setSizeInput(event.target.value);
                   const size = Number(event.target.value);
@@ -478,7 +553,7 @@ export function TextBoxEditor({
               />
             </label>
             <ColourPicker
-              value={active?.color ?? color}
+              value={currentStyle?.color ?? color}
               disabled={disabled || !ready}
               onChange={(value) => {
                 setColor(value);
@@ -645,8 +720,10 @@ export function TextBoxEditor({
                     aria-label={`Text box ${position + 1} controls`}
                     tabIndex={0}
                     onFocus={(event) => {
-                      if (event.target === event.currentTarget)
+                      if (event.target === event.currentTarget) {
+                        setRange(null);
                         setSelected(overlay.id);
+                      }
                     }}
                     onKeyDown={(event) => {
                       if (event.target === event.currentTarget)
@@ -733,31 +810,25 @@ export function TextBoxEditor({
                     >
                       <Icon name="rotate" />
                     </span>
-                    <textarea
-                      ref={(element) => {
-                        if (element && focusNew.current === overlay.id) {
-                          focusNew.current = null;
-                          element.focus();
-                        }
-                      }}
-                      aria-label={`Text box ${position + 1}`}
-                      maxLength={1000}
-                      value={overlay.text}
-                      spellCheck={false}
+                    <RichTextInput
+                      overlay={overlay}
+                      label={`Text box ${position + 1}`}
                       disabled={disabled}
+                      focus={focusNew.current === overlay.id}
                       onFocus={() => setSelected(overlay.id)}
-                      style={{
-                        fontFamily: editorFontFamily,
-                        fontSize: overlay.size,
-                        color: overlay.color,
-                        padding: overlay.padding ?? 0,
-                      }}
-                      onChange={(event) =>
+                      onRange={(value) =>
+                        setRange((previous) =>
+                          previous?.id === overlay.id &&
+                          previous.start === value.start &&
+                          previous.end === value.end
+                            ? previous
+                            : { ...value, id: overlay.id },
+                        )
+                      }
+                      onChange={(value) =>
                         onChange(
                           texts.map((text) =>
-                            text.id === overlay.id
-                              ? layout({ ...text, text: event.target.value })
-                              : text,
+                            text.id === overlay.id ? layout(value) : text,
                           ),
                         )
                       }

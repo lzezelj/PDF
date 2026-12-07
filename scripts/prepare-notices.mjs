@@ -65,7 +65,7 @@ function collect(name, resolver = require) {
 }
 for (const name of Object.keys(root.dependencies)) collect(name);
 notices.push(
-  `Liberation Sans Regular 2.1.5 (SIL Open Font License 1.1)\n\n${readFileSync(new URL('../public/fonts/LICENSE-Liberation.txt', import.meta.url), 'utf8')}\n\n${readFileSync(new URL('../public/fonts/AUTHORS-Liberation.txt', import.meta.url), 'utf8')}`,
+  `Liberation Sans Regular 2.1.5, Bold, Italic and Bold Italic (SIL Open Font License 1.1)\n\n${readFileSync(new URL('../public/fonts/LICENSE-Liberation.txt', import.meta.url), 'utf8')}\n\n${readFileSync(new URL('../public/fonts/AUTHORS-Liberation.txt', import.meta.url), 'utf8')}`,
 );
 mkdirSync(new URL('../public/', import.meta.url), { recursive: true });
 writeFileSync(

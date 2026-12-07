@@ -1,8 +1,17 @@
+import type { ImageHandle } from '../../pdf/areaOverlays';
+import { snapTextAngle, normaliseAngle } from '../../pdf/textBoxRotation';
+import { detectFileType } from '../../files/fileType';
+import { useProcessingGuard } from '../../shared/ProcessingProvider';
 import { useContext, useEffect, useId, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
 import type { AreaOverlay, AreaPoint, TextOverlay } from '../../pdf/pagePlan';
-import { moveArea, orientArea } from '../../pdf/areaOverlays';
+import {
+  moveArea,
+  orientArea,
+  resizeArea,
+  areaCentre,
+} from '../../pdf/areaOverlays';
 import { imageTask } from '../../images/imageTask';
 import { captureArea, renderSelectionSource } from '../../images/captureArea';
 import { AreaClipboard } from './AreaClipboard';
@@ -21,14 +30,17 @@ type Props = {
   areas: AreaOverlay[];
   redaction?: AreaOverlay;
   onRedact: (base: AreaOverlay) => void;
+  onBusyChange: (busy: boolean) => void;
   disabled: boolean;
+  canSelectImage: boolean;
   onChange: (areas: AreaOverlay[]) => void;
   onActivate: () => void;
 };
 type Drag =
   | { kind: 'rectangle' | 'freehand'; points: AreaPoint[]; id: number }
   | {
-      kind: 'move';
+      kind: 'move' | 'resize' | 'rotate';
+      handle?: ImageHandle;
       start: AreaPoint;
       area: AreaOverlay;
       next: AreaOverlay;
@@ -58,6 +70,8 @@ function AreaImage({ area }: { area: AreaOverlay }) {
   ) : null;
 }
 export function useAreaSelection(props: Props) {
+  const guard = useProcessingGuard();
+  const jobRelease = useRef<(() => void) | null>(null);
   const { viewport, stage, viewer, areas, onChange, disabled } = props;
   const latest = useRef(props);
   latest.current = props;
@@ -76,6 +90,7 @@ export function useAreaSelection(props: Props) {
   const keepArea = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  useEffect(() => props.onBusyChange(busy), [busy, props.onBusyChange]);
   const pointer = useRef<{ clientX: number; clientY: number } | null>(null);
   const drag = useRef<Drag | null>(null);
   const task = useRef<AbortController | null>(null);
@@ -88,6 +103,8 @@ export function useAreaSelection(props: Props) {
     setSelected(found ?? null);
   }, [areas]);
   function cancel() {
+    jobRelease.current?.();
+    jobRelease.current = null;
     generation.current++;
     task.current?.abort();
     task.current = null;
@@ -129,6 +146,9 @@ export function useAreaSelection(props: Props) {
     };
   }
   async function capture(points: AreaPoint[], sample?: AreaPoint) {
+    const release = guard.tryStart();
+    if (!release) return;
+    jobRelease.current = release;
     const current = ++generation.current;
     const controller = new AbortController();
     task.current?.abort();
@@ -184,6 +204,8 @@ export function useAreaSelection(props: Props) {
         source.width = 0;
         source.height = 0;
       }
+      release();
+      if (jobRelease.current === release) jobRelease.current = null;
       if (current === generation.current) {
         setBusy(false);
         task.current = null;
@@ -191,7 +213,14 @@ export function useAreaSelection(props: Props) {
     }
   }
   function commitMove(original: AreaOverlay, next: AreaOverlay) {
-    if (original.x === next.x && original.y === next.y) return;
+    if (
+      original.x === next.x &&
+      original.y === next.y &&
+      original.width === next.width &&
+      original.height === next.height &&
+      original.rotation === next.rotation
+    )
+      return;
     const current = latest.current.areas.filter((a) => a.id !== original.id);
     const cover = {
       ...original,
@@ -210,51 +239,131 @@ export function useAreaSelection(props: Props) {
     const element = redactPrompt.current;
     if (!confirmRedact || !element) return;
     const previous = globalThis.document.activeElement;
-    element.showModal(); keepArea.current?.focus();
-    return () => { element.close(); if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
+    element.showModal();
+    keepArea.current?.focus();
+    return () => {
+      element.close();
+      if (previous instanceof HTMLElement && previous.isConnected)
+        previous.focus();
+    };
   }, [confirmRedact]);
   async function redact() {
     if (!selected || !viewport || disabled || busy) return;
+    const release = guard.tryStart();
+    if (!release) return;
+    jobRelease.current = release;
     setConfirmRedact(false);
-    const current = ++generation.current, controller = new AbortController();
-    task.current?.abort(); task.current = controller; setBusy(true); setError('');
+    const current = ++generation.current,
+      controller = new AbortController();
+    task.current?.abort();
+    task.current = controller;
+    setBusy(true);
+    setError('');
     let source: HTMLCanvasElement | undefined;
     try {
       const p = latest.current;
-      source = await renderSelectionSource(p.document,p.index,p.rotation,p.texts,p.areas,controller.signal,p.redaction);
-      const points = selected.points.map(p => { const v = toView(viewport, p); return { x: v.x * 150/72, y: v.y * 150/72 }; });
-      const bytes = await imageTask({ action: 'redact', bitmap: await createImageBitmap(source), points, color }, controller.signal);
-      const [x,y] = viewport.convertToPdfPoint(0,viewport.height);
-      const base: AreaOverlay = { id: crypto.randomUUID(), image: new Blob([bytes], {type:'image/png'}), color, x,y,
-        width: viewport.width, height: viewport.height, rotation: viewport.rotation,
-        points: [{x:0,y:0},{x:viewport.width,y:0},{x:viewport.width,y:viewport.height},{x:0,y:viewport.height}].map(p=>{const [x,y] = viewport.convertToPdfPoint(p.x,p.y);return {x,y};}) };
+      source = await renderSelectionSource(
+        p.document,
+        p.index,
+        p.rotation,
+        p.texts,
+        p.areas,
+        controller.signal,
+        p.redaction,
+      );
+      const points = selected.points.map((p) => {
+        const v = toView(viewport, p);
+        return { x: (v.x * 150) / 72, y: (v.y * 150) / 72 };
+      });
+      const bytes = await imageTask(
+        {
+          action: 'redact',
+          bitmap: await createImageBitmap(source),
+          points,
+          color,
+        },
+        controller.signal,
+      );
+      const [x, y] = viewport.convertToPdfPoint(0, viewport.height);
+      const base: AreaOverlay = {
+        id: crypto.randomUUID(),
+        image: new Blob([bytes], { type: 'image/png' }),
+        color,
+        x,
+        y,
+        width: viewport.width,
+        height: viewport.height,
+        rotation: viewport.rotation,
+        points: [
+          { x: 0, y: 0 },
+          { x: viewport.width, y: 0 },
+          { x: viewport.width, y: viewport.height },
+          { x: 0, y: viewport.height },
+        ].map((p) => {
+          const [x, y] = viewport.convertToPdfPoint(p.x, p.y);
+          return { x, y };
+        }),
+      };
       controller.signal.throwIfAborted();
-      if (current === generation.current) { p.onRedact(base); setSelected(null); setMode(null); committed.current = false; }
+      if (current === generation.current) {
+        p.onRedact(base);
+        setSelected(null);
+        setMode(null);
+        committed.current = false;
+      }
     } catch (e) {
-      if (!controller.signal.aborted && current === generation.current) setError(e instanceof Error ? e.message : 'Could not redact this area. No changes were saved.');
+      if (!controller.signal.aborted && current === generation.current)
+        setError(
+          e instanceof Error
+            ? e.message
+            : 'Could not redact this area. No changes were saved.',
+        );
     } finally {
-      if (source) { source.width = 0; source.height = 0; }
-      if (current === generation.current) { setBusy(false); task.current = null; }
+      if (source) {
+        source.width = 0;
+        source.height = 0;
+      }
+      release();
+      if (jobRelease.current === release) jobRelease.current = null;
+      if (current === generation.current) {
+        setBusy(false);
+        task.current = null;
+      }
     }
   }
   function erase() {
     if (!selected || busy || disabled) return;
-    const floating = areas.some(a => a.id === selected.id && a.image);
+    const floating = areas.some((a) => a.id === selected.id && a.image);
     if (floating) {
-      onChange(areas.filter(a => a.id !== selected.id)); setSelected(null); committed.current = false;
+      onChange(areas.filter((a) => a.id !== selected.id));
+      setSelected(null);
+      committed.current = false;
     } else if (!props.redaction) setConfirmRedact(true);
     else void redact();
   }
 
+  function fillSelection() {
+    if (!selected || disabled || busy) return;
+    onChange([
+      ...areas,
+      { ...selected, id: crypto.randomUUID(), image: undefined, color },
+    ]);
+    clearSelection();
+  }
   function copy() {
     if (!selected?.image || !clipboard) return;
-    clipboard.current = selected;
+    clipboard.current = { ...selected, viewRotation: viewport?.rotation };
     refreshClipboard((value) => value + 1);
   }
-  function paste() {
-    const copied = clipboard?.current;
-    if (!copied || !viewport || disabled || busy) return;
-    const source = orientArea(copied, viewport.rotation);
+  function paste(copied = clipboard?.current, importing = false) {
+    if (!copied || !viewport || disabled || (busy && !importing)) return;
+    const { viewRotation, ...image } = copied;
+    const source = orientArea(
+      image,
+      normaliseAngle(
+        copied.rotation + viewport.rotation - (viewRotation ?? copied.rotation),
+      ),
+    );
     props.onActivate();
     cancel();
     const rect = stage.current!.getBoundingClientRect(),
@@ -293,6 +402,111 @@ export function useAreaSelection(props: Props) {
     setMode(null);
     stage.current?.focus({ preventScroll: true });
   }
+  const imageInput = useRef<HTMLInputElement>(null);
+  async function insertImage(file: File) {
+    if (!viewport || disabled || busy || confirmRedact) return;
+    const release = guard.tryStart();
+    if (!release) return;
+    cancel();
+    jobRelease.current = release;
+    const controller = new AbortController();
+    task.current = controller;
+    const currentGeneration = generation.current;
+    setBusy(true);
+    setError('');
+    try {
+      const kind = await detectFileType(file);
+      if (kind !== 'png' && kind !== 'jpg')
+        throw new Error('Choose a PNG or JPG image.');
+      const bytes = await imageTask(
+        {
+          action: 'encode',
+          file,
+          format: 'png',
+          rotation: 0,
+          background: '#ffffff',
+        },
+        controller.signal,
+      );
+      controller.signal.throwIfAborted();
+      const image = new Blob([bytes], { type: 'image/png' });
+      const bitmap = await createImageBitmap(image);
+      const factor = Math.min(
+        0.75,
+        (viewport.width * 0.7) / bitmap.width,
+        (viewport.height * 0.7) / bitmap.height,
+      );
+      const width = bitmap.width * factor,
+        height = bitmap.height * factor;
+      bitmap.close();
+      controller.signal.throwIfAborted();
+      if (currentGeneration !== generation.current) return;
+      paste(
+        {
+          id: crypto.randomUUID(),
+          image,
+          color: '#ffffff',
+          x: 0,
+          y: 0,
+          width,
+          height,
+          rotation: 0,
+          points: [
+            { x: 0, y: 0 },
+            { x: width, y: 0 },
+            { x: width, y: height },
+            { x: 0, y: height },
+          ],
+        },
+        true,
+      );
+    } catch (reason) {
+      if (!controller.signal.aborted)
+        setError(
+          reason instanceof Error
+            ? reason.message
+            : 'Could not add this image.',
+        );
+    } finally {
+      release();
+      if (jobRelease.current === release) {
+        jobRelease.current = null;
+        task.current = null;
+        setBusy(false);
+      }
+    }
+  }
+  useEffect(() => {
+    const dialog = stage.current?.closest('dialog');
+    if (!dialog) return;
+    const handle = (event: ClipboardEvent) => {
+      const target = event.target as HTMLElement;
+      if (
+        target.closest('input,textarea,[contenteditable=true]') ||
+        disabled ||
+        busy ||
+        confirmRedact ||
+        Array.from(globalThis.document.querySelectorAll('dialog[open]')).at(
+          -1,
+        ) !== dialog
+      )
+        return;
+      const image = Array.from(event.clipboardData?.files ?? []).find((file) =>
+        file.type.startsWith('image/'),
+      );
+      if (image) {
+        event.preventDefault();
+        event.stopPropagation();
+        void insertImage(image);
+      } else if (clipboard?.current) {
+        event.preventDefault();
+        event.stopPropagation();
+        paste();
+      }
+    };
+    dialog.addEventListener('paste', handle as EventListener);
+    return () => dialog.removeEventListener('paste', handle as EventListener);
+  });
   useEffect(() => {
     const move = (event: PointerEvent) => {
       if (event.pointerType === 'mouse')
@@ -313,6 +527,8 @@ export function useAreaSelection(props: Props) {
   useEffect(
     () => () => {
       task.current?.abort();
+      jobRelease.current?.();
+      jobRelease.current = null;
       generation.current++;
     },
     [],
@@ -321,9 +537,20 @@ export function useAreaSelection(props: Props) {
     const element = stage.current;
     if (!element || !viewport) return;
     const start = (event: PointerEvent) => {
-      if (!mode || disabled || busy || confirmRedact || event.button !== 0 || event.ctrlKey)
+      if (
+        !mode ||
+        disabled ||
+        busy ||
+        confirmRedact ||
+        event.button !== 0 ||
+        event.ctrlKey
+      )
         return;
-      if ((event.target as Element).closest('.area-border, .area-piece'))
+      if (
+        (event.target as Element).closest(
+          '.area-border, .area-piece, .image-controls',
+        )
+      )
         return;
       event.preventDefault();
       event.stopPropagation();
@@ -345,10 +572,34 @@ export function useAreaSelection(props: Props) {
       event.preventDefault();
       event.stopPropagation();
       const p = point(event);
-      if (current.kind === 'move') {
+      if ('area' in current) {
         const [x, y] = viewport.convertToPdfPoint(p.x, p.y),
           [a, b] = viewport.convertToPdfPoint(current.start.x, current.start.y);
-        current.next = moveArea(current.area, x - a, y - b);
+        if (current.kind === 'move')
+          current.next = moveArea(current.area, x - a, y - b);
+        else if (current.kind === 'resize') {
+          const angle = (current.area.rotation * Math.PI) / 180,
+            dx = x - a,
+            dy = y - b;
+          current.next = resizeArea(
+            current.area,
+            Math.cos(angle) * dx + Math.sin(angle) * dy,
+            -Math.sin(angle) * dx + Math.cos(angle) * dy,
+            current.handle!,
+            event.ctrlKey,
+          );
+        } else {
+          const centre = areaCentre(current.area);
+          const delta =
+            ((Math.atan2(y - centre.y, x - centre.x) -
+              Math.atan2(b - centre.y, a - centre.x)) *
+              180) /
+            Math.PI;
+          current.next = orientArea(
+            current.area,
+            snapTextAngle(current.area.rotation + delta),
+          );
+        }
         setPreview(current.next);
       } else if (current.kind === 'rectangle') {
         const first = current.points[0];
@@ -383,7 +634,7 @@ export function useAreaSelection(props: Props) {
         setOutline([]);
         return;
       }
-      if (current.kind === 'move') {
+      if ('area' in current) {
         commitMove(current.area, current.next);
         setPreview(null);
       } else if (current.points.length >= 3) void capture(current.points);
@@ -404,13 +655,20 @@ export function useAreaSelection(props: Props) {
     const dialog = viewer.current?.closest('dialog');
     if (!dialog) return;
     const key = (event: KeyboardEvent) => {
+      if (
+        Array.from(globalThis.document.querySelectorAll('dialog[open]')).at(
+          -1,
+        ) !== dialog
+      )
+        return;
       const target = event.target as HTMLElement;
       if (
         target instanceof HTMLInputElement ||
         target instanceof HTMLTextAreaElement ||
         target.isContentEditable ||
         disabled ||
-        busy || confirmRedact
+        busy ||
+        confirmRedact
       )
         return;
       if (
@@ -490,14 +748,6 @@ export function useAreaSelection(props: Props) {
         event.preventDefault();
         event.stopPropagation();
         copy();
-      } else if (
-        (event.ctrlKey || event.metaKey) &&
-        event.key.toLowerCase() === 'v' &&
-        clipboard?.current
-      ) {
-        event.preventDefault();
-        event.stopPropagation();
-        paste();
       } else if (selected && ['Delete', 'Backspace'].includes(event.key)) {
         event.preventDefault();
         event.stopPropagation();
@@ -535,12 +785,30 @@ export function useAreaSelection(props: Props) {
       : areas;
   const tools = (
     <fieldset className="editor-control-group">
-      <legend>Selection</legend>
+      <legend>Selection &amp; images</legend>
       <div
         className="editor-group-content"
         role="group"
         aria-label="Visual selection tools"
       >
+        <input
+          ref={imageInput}
+          type="file"
+          accept="image/png,image/jpeg,.png,.jpg,.jpeg"
+          aria-label="Image to add"
+          hidden
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = '';
+            if (file) void insertImage(file);
+          }}
+        />
+        <IconButton
+          label="Add image"
+          icon="image"
+          disabled={disabled || busy || !viewport}
+          onClick={() => imageInput.current?.click()}
+        />
         <IconButton
           label="Rectangle selection"
           title="Rectangle selection: drag on the page, or focus the page and press Enter, arrows, Enter"
@@ -558,16 +826,23 @@ export function useAreaSelection(props: Props) {
         />
         <ColourPicker
           value={color}
-          label="Clear colour"
+          label="Selection colour"
           disabled={disabled || busy}
           onChange={setColor}
         />
         <IconButton
-          label="Sample clear colour from page"
+          label="Sample selection colour from page"
           icon="sample"
           aria-pressed={mode === 'sample'}
           disabled={disabled || busy || !viewport}
           onClick={() => activate('sample')}
+        />
+        <IconButton
+          label="Fill selection"
+          title="Fill selection with the chosen colour (visual fill, not redaction)"
+          icon="fill"
+          disabled={disabled || busy || !actual}
+          onClick={fillSelection}
         />
         <IconButton
           label="Copy selection"
@@ -579,11 +854,123 @@ export function useAreaSelection(props: Props) {
           label="Paste selection"
           icon="paste"
           disabled={disabled || busy || !clipboard?.current}
-          onClick={paste}
+          onClick={() => paste()}
         />
+        {actual?.image && committed.current && (
+          <label>
+            Angle{' '}
+            <input
+              aria-label="Image rotation"
+              type="number"
+              step="45"
+              value={
+                Math.round(
+                  normaliseAngle((viewport?.rotation ?? 0) - actual.rotation) *
+                    10,
+                ) / 10
+              }
+              disabled={disabled || busy}
+              onChange={(event) => {
+                if (
+                  event.target.value.trim() &&
+                  Number.isFinite(Number(event.target.value))
+                )
+                  commitMove(
+                    actual,
+                    orientArea(
+                      actual,
+                      normaliseAngle(
+                        (viewport?.rotation ?? 0) - Number(event.target.value),
+                      ),
+                    ),
+                  );
+              }}
+            />
+          </label>
+        )}
       </div>
     </fieldset>
   );
+  const imageHandles = [
+    ['nw', 'top left', 0, 1],
+    ['n', 'top', 0.5, 1],
+    ['ne', 'top right', 1, 1],
+    ['e', 'right', 1, 0.5],
+    ['se', 'bottom right', 1, 0],
+    ['s', 'bottom', 0.5, 0],
+    ['sw', 'bottom left', 0, 0],
+    ['w', 'left', 0, 0.5],
+  ] as const;
+  const handleSize =
+    viewport && stage.current
+      ? (10 * viewport.width) / stage.current.getBoundingClientRect().width
+      : 10;
+  function startImageTransform(
+    event: React.PointerEvent<SVGElement>,
+    kind: 'resize' | 'rotate',
+    handle?: ImageHandle,
+  ) {
+    if (
+      !actual?.image ||
+      !committed.current ||
+      disabled ||
+      busy ||
+      event.button !== 0
+    )
+      return;
+    event.preventDefault();
+    event.stopPropagation();
+    props.onActivate();
+    setMode(null);
+    drag.current = {
+      kind,
+      handle,
+      area: actual,
+      next: actual,
+      start: point(event),
+      id: event.pointerId,
+    };
+    event.currentTarget.focus();
+    stage.current?.setPointerCapture(event.pointerId);
+  }
+  function resizeByKeyboard(
+    event: React.KeyboardEvent<SVGElement>,
+    handle: ImageHandle,
+  ) {
+    if (
+      !actual ||
+      !viewport ||
+      disabled ||
+      busy ||
+      !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)
+    )
+      return;
+    event.preventDefault();
+    event.stopPropagation();
+    const step = event.shiftKey ? 10 : 1;
+    const [x, y] = viewport.convertToPdfPoint(
+        event.key === 'ArrowLeft'
+          ? -step
+          : event.key === 'ArrowRight'
+            ? step
+            : 0,
+        event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0,
+      ),
+      [a, b] = viewport.convertToPdfPoint(0, 0);
+    const angle = (actual.rotation * Math.PI) / 180,
+      dx = x - a,
+      dy = y - b;
+    commitMove(
+      actual,
+      resizeArea(
+        actual,
+        Math.cos(angle) * dx + Math.sin(angle) * dy,
+        -Math.sin(angle) * dx + Math.cos(angle) * dy,
+        handle,
+        event.ctrlKey,
+      ),
+    );
+  }
   const layer = viewport && (
     <svg
       className={`area-layer ${mode ? 'selecting-area' : ''}`}
@@ -596,7 +983,7 @@ export function useAreaSelection(props: Props) {
             <g
               className="area-piece"
               key={area.id}
-              style={{ pointerEvents: mode ? 'auto' : 'none' }}
+              style={{ pointerEvents: props.canSelectImage ? 'auto' : 'none' }}
               onPointerDown={(event) => {
                 if (disabled || busy || event.button !== 0 || event.ctrlKey)
                   return;
@@ -718,13 +1105,132 @@ export function useAreaSelection(props: Props) {
           }}
         />
       )}
+      {shown?.image && committed.current && (
+        <g
+          className="image-controls"
+          transform={`matrix(${viewport.transform.join(' ')}) translate(${shown.x} ${shown.y}) rotate(${shown.rotation})`}
+        >
+          {imageHandles.map(([handle, label, x, y]) => (
+            <rect
+              key={handle}
+              className={`image-resize-handle resize-${handle}`}
+              role="slider"
+              tabIndex={disabled ? -1 : 0}
+              aria-label={`Resize image ${label}`}
+              aria-valuenow={Math.round(shown.width)}
+              aria-valuemin={8}
+              aria-valuetext={`${Math.round(shown.width)} by ${Math.round(shown.height)}`}
+              width={handleSize}
+              height={handleSize}
+              x={shown.width * x - handleSize / 2}
+              y={shown.height * y - handleSize / 2}
+              onPointerDown={(event) =>
+                startImageTransform(event, 'resize', handle)
+              }
+              onKeyDown={(event) => resizeByKeyboard(event, handle)}
+            >
+              <title>{`Resize ${label}; hold Ctrl to preserve aspect ratio. Arrow keys resize; Shift uses larger steps.`}</title>
+            </rect>
+          ))}
+          <line
+            className="image-rotation-stem"
+            x1={shown.width / 2}
+            y1={shown.height}
+            x2={shown.width / 2}
+            y2={shown.height + handleSize * 3}
+          />
+          <circle
+            className="image-rotate-handle"
+            role="slider"
+            tabIndex={disabled ? -1 : 0}
+            aria-label="Rotate image"
+            aria-valuenow={Math.round(
+              normaliseAngle(viewport.rotation - shown.rotation),
+            )}
+            aria-valuemin={0}
+            aria-valuemax={359}
+            cx={shown.width / 2}
+            cy={shown.height + handleSize * 3}
+            r={handleSize * 0.65}
+            onPointerDown={(event) => startImageTransform(event, 'rotate')}
+            onKeyDown={(event) => {
+              if (
+                !actual ||
+                disabled ||
+                busy ||
+                ![
+                  'ArrowLeft',
+                  'ArrowRight',
+                  'ArrowUp',
+                  'ArrowDown',
+                  'Home',
+                ].includes(event.key)
+              )
+                return;
+              event.preventDefault();
+              event.stopPropagation();
+              const delta =
+                (event.shiftKey ? 1 : 45) *
+                (['ArrowLeft', 'ArrowUp'].includes(event.key) ? 1 : -1);
+              commitMove(
+                actual,
+                orientArea(
+                  actual,
+                  event.key === 'Home'
+                    ? viewport.rotation
+                    : normaliseAngle(actual.rotation + delta),
+                ),
+              );
+            }}
+          >
+            <title>
+              Rotate image; snaps near 45 degrees. Arrow keys rotate; Shift uses
+              one-degree steps.
+            </title>
+          </circle>
+        </g>
+      )}
     </svg>
   );
-  const prompt = confirmRedact && <dialog ref={redactPrompt} className="save-prompt-dialog" role="alertdialog" aria-labelledby="redact-title" aria-describedby="redact-description"
-    onCancel={event => { event.preventDefault(); event.stopPropagation(); setConfirmRedact(false); }}>
-    <h3 id="redact-title">Redact this area?</h3>
-    <p id="redact-description">This page will become an image at 150 DPI. Selected pixels will be replaced with the clear colour. Exports will contain only the rebuilt page, without its original text, links or vector content. The original file and Undo history remain in memory until cleared.</p>
-    <div className="page-toolbar"><button type="button" className="danger" onClick={() => { void redact(); }}>Redact area</button><button ref={keepArea} type="button" onClick={() => setConfirmRedact(false)}>Cancel redaction</button></div>
-  </dialog>;
+  const prompt = confirmRedact && (
+    <dialog
+      ref={redactPrompt}
+      className="save-prompt-dialog"
+      role="alertdialog"
+      aria-labelledby="redact-title"
+      aria-describedby="redact-description"
+      onCancel={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        setConfirmRedact(false);
+      }}
+    >
+      <h3 id="redact-title">Redact this area?</h3>
+      <p id="redact-description">
+        This page will become an image at 150 DPI. Selected pixels will be
+        replaced with the clear colour. Exports will contain only the rebuilt
+        page, without its original text, links or vector content. The original
+        file and Undo history remain in memory until cleared.
+      </p>
+      <div className="page-toolbar">
+        <button
+          type="button"
+          className="danger"
+          onClick={() => {
+            void redact();
+          }}
+        >
+          Redact area
+        </button>
+        <button
+          ref={keepArea}
+          type="button"
+          onClick={() => setConfirmRedact(false)}
+        >
+          Cancel redaction
+        </button>
+      </div>
+    </dialog>
+  );
   return { tools, layer, prompt, busy, error, clearSelection, cancel };
 }

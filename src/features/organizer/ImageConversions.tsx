@@ -1,3 +1,6 @@
+import { outputFilename } from '../../files/documentName';
+import { DownloadLink } from '../../shared/DownloadLink';
+import { useProcessingGuard } from '../../shared/ProcessingProvider';
 import { useEffect, useRef, useState } from 'react';
 import type {
   PageReference,
@@ -17,7 +20,9 @@ export function ImageConversions({
   plan,
   disabled,
 }: Props) {
+  const guard = useProcessingGuard();
   const [format, setFormat] = useState<'png' | 'jpg'>('png');
+  const [outputName, setOutputName] = useState('');
   const [background, setBackground] = useState('#ffffff');
   const [working, setWorking] = useState(false);
   const [error, setError] = useState('');
@@ -27,6 +32,7 @@ export function ImageConversions({
   const resources = useRef<{
     controller: AbortController | null;
     urls: string[];
+    release?: () => void;
   }>({ controller: null, urls: [] });
   const selectionKey = JSON.stringify(selected);
   const revision = JSON.stringify(plan);
@@ -40,6 +46,8 @@ export function ImageConversions({
   );
   const target = formats.includes(format) ? format : (formats[0] ?? 'png');
   function release() {
+    resources.current.release?.();
+    resources.current.release = undefined;
     resources.current.controller?.abort();
     resources.current.controller = null;
     resources.current.urls.forEach((url) => URL.revokeObjectURL(url));
@@ -56,7 +64,10 @@ export function ImageConversions({
     return release;
   }, [documents, revision, selectionKey, target, background]);
   async function generate() {
+    const finish = guard.tryStart();
+    if (!finish) return;
     reset();
+    resources.current.release = finish;
     const controller = new AbortController();
     resources.current.controller = controller;
     setWorking(true);
@@ -72,7 +83,13 @@ export function ImageConversions({
         controller.signal,
       );
       controller.signal.throwIfAborted();
-      const results = outputs.map(({ name, bytes }) => {
+      const results = outputs.map(({ name: originalName, bytes }, index) => {
+        const name = outputFilename(
+          originalName,
+          outputName,
+          target,
+          outputs.length > 1 ? `page-${index + 1}` : undefined,
+        );
         const url = URL.createObjectURL(
           new Blob([bytes], {
             type: target === 'jpg' ? 'image/jpeg' : 'image/png',
@@ -84,7 +101,7 @@ export function ImageConversions({
       setDownloads(results);
     } catch (reason) {
       if (!controller.signal.aborted) {
-        release();
+        reset();
         setError(
           reason instanceof Error
             ? reason.message
@@ -94,13 +111,15 @@ export function ImageConversions({
     } finally {
       if (!controller.signal.aborted) {
         resources.current.controller = null;
+        resources.current.release?.();
+        resources.current.release = undefined;
         setWorking(false);
       }
     }
   }
   return (
-    <section aria-label="Image conversion">
-      <h3>Convert selected pages to images</h3>
+    <section className="export-card" aria-label="Image conversion">
+      <h3>Export images</h3>
       <label htmlFor="image-format">Image format</label>
       <select
         id="image-format"
@@ -132,9 +151,24 @@ export function ImageConversions({
         transparency with your chosen background. Review the previews before
         downloading.
       </p>
+      <label className="output-name">
+        Image download name
+        <input
+          aria-label="Image download name"
+          value={outputName}
+          placeholder="Automatic filename"
+          maxLength={160}
+          disabled={disabled || working}
+          onChange={(event) => {
+            reset();
+            setOutputName(event.target.value);
+          }}
+        />
+      </label>
       <button
         type="button"
         disabled={disabled || working || !selected.length}
+        className="primary-button"
         onClick={() => void generate()}
       >
         Generate {target.toUpperCase()} images
@@ -156,9 +190,7 @@ export function ImageConversions({
         {downloads.map(({ name, url }) => (
           <li key={url}>
             <img src={url} alt={`Converted preview: ${name}`} />
-            <a href={url} download={name}>
-              Download {name}
-            </a>
+            <DownloadLink key={url} url={url} name={name} />
           </li>
         ))}
       </ul>

@@ -110,7 +110,7 @@ test('invalid visual edit metadata and pages are rejected before export', async 
   assert.equal(validArea(piece), true);
   for (const patch of [
     { width: 0 },
-    { rotation: 45 },
+    { rotation: 360 },
     { color: 'red' },
     { points: [] },
     {

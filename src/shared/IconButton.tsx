@@ -2,11 +2,17 @@ import { forwardRef } from 'react';
 import type { ButtonHTMLAttributes } from 'react';
 
 const paths = {
+  bold: 'M6 3h7a5 5 0 0 1 0 9H6Zm0 9h8a5 5 0 0 1 0 9H6Z',
+  italic: 'M10 3h10M4 21h10M15 3 9 21',
+  underline: 'M5 3v9a7 7 0 0 0 14 0V3M4 22h16',
+  image: 'M3 3h18v18H3ZM3 17l6-6 4 4 3-3 5 5M16 7h.01',
+  fill: 'm7 3 12 12-7 7L1 11 8 4M3 9h12M21 13s-3 4-3 6a3 3 0 0 0 6 0c0-2-3-6-3-6Z',
   rectangle: 'M3 4h18v16H3Z',
   freehand: 'M7 3c-7 1-7 10-3 15s16 5 17-2-2-14-6-13-3 8-8 0Z',
   sample: 'm16 3 5 5M14 5l5 5M16 7 4 19l-1 3 3-1L18 9',
   copy: 'M8 8h13v13H8ZM16 8V3H3v13h5',
   paste: 'M9 5H5v16h14V5h-4M9 3h6v5H9Z',
+  restore: 'M3 4v6h6M3 10a9 9 0 1 1 1 9',
   close: 'M6 6l12 12M18 6 6 18',
   undo: 'M9 5 4 10l5 5M4 10h10a6 6 0 0 1 0 12',
   redo: 'm15 5 5 5-5 5M20 10H10a6 6 0 0 0 0 12',

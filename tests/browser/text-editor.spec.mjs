@@ -251,7 +251,7 @@ test('text drafts support click placement, movement, undo, save/discard and PDF/
   editor = await openEditor(page);
   await expect(
     editor.getByRole('textbox', { name: 'Text box 1', exact: true }),
-  ).toHaveValue('Overlay\nsecond line');
+  ).toHaveText('Overlay\nsecond line');
   await editor
     .getByRole('textbox', { name: 'Text box 1', exact: true })
     .fill('\u{1f600}');
@@ -414,10 +414,16 @@ test('text boxes use eight resize handles and Delete/Backspace preserve normal t
   const area = editor.getByRole('textbox', { name: 'Text box 1', exact: true });
   await area.fill('AB');
   await page.keyboard.press('Backspace');
-  await expect(area).toHaveValue('A');
-  await area.evaluate((element) => element.setSelectionRange(0, 0));
+  await expect(area).toHaveText('A');
+  await area.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    range.collapse(true);
+    window.getSelection().removeAllRanges();
+    window.getSelection().addRange(range);
+  });
   await page.keyboard.press('Delete');
-  await expect(area).toHaveValue('');
+  await expect(area).toHaveText('');
   await area.fill('Keep editable');
   await expect(editor.locator('.text-box-handle')).toHaveCount(8);
   await expect(
@@ -438,7 +444,7 @@ test('text boxes use eight resize handles and Delete/Backspace preserve normal t
   await expect(area).toHaveCount(0);
   const history = editor.getByRole('group', { name: 'Editor history' });
   await history.getByRole('button', { name: 'Undo', exact: true }).click();
-  await expect(area).toHaveValue('Keep editable');
+  await expect(area).toHaveText('Keep editable');
   await border.focus();
   await page.keyboard.press('Backspace');
   await expect(area).toHaveCount(0);
@@ -730,33 +736,66 @@ test('history shortcuts preserve native undo and redo inside text boxes', async 
   await text.fill('Keep box');
   await text.press('End');
   await text.pressSequentially('!');
-  await expect(text).toHaveValue('Keep box!');
+  await expect(text).toHaveText('Keep box!');
   await text.press('Control+z');
-  await expect(text).toHaveValue('Keep box');
+  await expect(text).toHaveText('Keep box');
   await text.press('Control+y');
-  await expect(text).toHaveValue('Keep box!');
+  await expect(text).toHaveText('Keep box!');
   await expect(text).toHaveCount(1);
 });
 
-test('save popup is compact with text buttons; Save and Ctrl S commit without closing the editor',async({page})=>{
-  await page.goto('/');await page.locator('#pdf-files').setInputFiles(await fixture());
-  let editor=await openEditor(page);
-  await editor.getByRole('button',{name:'Rotate clockwise',exact:true}).click();
-  await editor.getByRole('button',{name:'Save',exact:true}).click();
-  await expect(editor).toBeVisible();await expect(editor.getByRole('button',{name:'Save',exact:true})).toBeDisabled();
-  await editor.getByRole('button',{name:'Close',exact:true}).click();await expect(editor).toHaveCount(0);
-  editor=await openEditor(page);
-  await editor.getByRole('button',{name:'Text',exact:true}).click();await editor.locator('.text-stage').focus();await page.keyboard.press('Enter');
-  const text=editor.getByRole('textbox',{name:'Text box 1',exact:true});await text.fill('Saved using Ctrl S');await text.press('Control+s');
-  await expect(editor.getByRole('button',{name:'Save',exact:true})).toBeDisabled();await expect(editor).toBeVisible();
-  await text.fill('Unsaved edit');await editor.getByRole('button',{name:'Close',exact:true}).click();
-  const prompt=page.getByRole('alertdialog',{name:'Save your changes?',exact:true});await expect(prompt).toBeVisible();
+test('save popup is compact with text buttons; Save and Ctrl S commit without closing the editor', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.locator('#pdf-files').setInputFiles(await fixture());
+  let editor = await openEditor(page);
+  await editor
+    .getByRole('button', { name: 'Rotate clockwise', exact: true })
+    .click();
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(editor).toBeVisible();
+  await expect(
+    editor.getByRole('button', { name: 'Save', exact: true }),
+  ).toBeDisabled();
+  await editor.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(editor).toHaveCount(0);
+  editor = await openEditor(page);
+  await editor.getByRole('button', { name: 'Text', exact: true }).click();
+  await editor.locator('.text-stage').focus();
+  await page.keyboard.press('Enter');
+  const text = editor.getByRole('textbox', { name: 'Text box 1', exact: true });
+  await text.fill('Saved using Ctrl S');
+  await text.press('Control+s');
+  await expect(
+    editor.getByRole('button', { name: 'Save', exact: true }),
+  ).toBeDisabled();
+  await expect(editor).toBeVisible();
+  await text.fill('Unsaved edit');
+  await editor.getByRole('button', { name: 'Close', exact: true }).click();
+  const prompt = page.getByRole('alertdialog', {
+    name: 'Save your changes?',
+    exact: true,
+  });
+  await expect(prompt).toBeVisible();
   expect((await prompt.boundingBox()).width).toBeLessThan(520);
-  for(const label of ['Save changes','Discard changes','Keep editing']) {
-    const button=prompt.getByRole('button',{name:label,exact:true});await expect(button).toHaveText(label);await expect(button.locator('svg')).toHaveCount(0);
+  for (const label of ['Save changes', 'Discard changes', 'Keep editing']) {
+    const button = prompt.getByRole('button', { name: label, exact: true });
+    await expect(button).toHaveText(label);
+    await expect(button.locator('svg')).toHaveCount(0);
   }
-  await expect(prompt.getByRole('button',{name:'Keep editing',exact:true})).toBeFocused();
-  await page.keyboard.press('Escape');await expect(prompt).toHaveCount(0);await expect(editor).toBeVisible();
-  await editor.getByRole('button',{name:'Close',exact:true}).click();await page.getByRole('button',{name:'Discard changes',exact:true}).click();
-  editor=await openEditor(page);await expect(editor.getByRole('textbox',{name:'Text box 1',exact:true})).toHaveValue('Saved using Ctrl S');
+  await expect(
+    prompt.getByRole('button', { name: 'Keep editing', exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(prompt).toHaveCount(0);
+  await expect(editor).toBeVisible();
+  await editor.getByRole('button', { name: 'Close', exact: true }).click();
+  await page
+    .getByRole('button', { name: 'Discard changes', exact: true })
+    .click();
+  editor = await openEditor(page);
+  await expect(
+    editor.getByRole('textbox', { name: 'Text box 1', exact: true }),
+  ).toHaveText('Saved using Ctrl S');
 });

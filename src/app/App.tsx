@@ -1,3 +1,4 @@
+import { ProcessingProvider } from '../shared/ProcessingProvider';
 import { useEffect, useRef, useState } from 'react';
 import { FileOrganizer } from '../features/organizer/FileOrganizer';
 
@@ -37,9 +38,53 @@ export function App() {
     return () => controller.abort();
   }, [legal]);
   return (
-    <main>
-      <FileOrganizer />
-      <footer>
+    <main className="app-shell">
+      <header className="site-intro">
+        <div className="intro-header">
+          <div className="site-brand">
+            <span className="brand-mark" aria-hidden="true">
+              PDF
+            </span>
+            <div>
+              <p className="eyebrow">PDF &middot; JPG &middot; PNG</p>
+              <h1>PDF toolkit</h1>
+            </div>
+          </div>
+          <span className="local-badge">
+            <span aria-hidden="true" />
+            Files stay on your device
+          </span>
+        </div>
+        <div className="intro-copy">
+          <h2>Your files. Your browser.</h2>
+          <p>
+            Open a PDF, JPG or PNG from your device to organise pages, add text,
+            make edits or convert formats.
+          </p>
+          <p className="intro-note">
+            Your file is loaded into this browser only. It never leaves your
+            browser or gets sent to a server. No account is needed.
+          </p>
+          <ol className="intro-steps">
+            <li>
+              <strong>Open</strong>
+              <span>Choose your files or drop them here.</span>
+            </li>
+            <li>
+              <strong>Edit</strong>
+              <span>Arrange pages and make your changes.</span>
+            </li>
+            <li>
+              <strong>Download</strong>
+              <span>Save a new copy with a name you choose.</span>
+            </li>
+          </ol>
+        </div>
+      </header>
+      <ProcessingProvider>
+        <FileOrganizer />
+      </ProcessingProvider>
+      <footer className="site-footer">
         <nav className="legal-links" aria-label="Legal information">
           {(['impressum', 'privacy', 'licenses'] as const).map((route) => (
             <a
@@ -97,11 +142,16 @@ export function App() {
               address.
             </p>
             <p>
-              Selection copies stay in app memory, without using the system
-              clipboard. Visual covers are not secure redaction: underlying PDF
-              content may remain recoverable after saving. Keep originals and
-              check downloads. Forms, bookmarks and signatures may change or be
-              lost. Text overlays and page deletion are not secure redaction.
+              Selection copies stay in app memory. Explicitly pasted screenshots
+              are accepted from your paste action only; the app never reads the
+              clipboard in the background or writes to it. Visual covers are not
+              secure redaction: underlying PDF content may remain recoverable
+              after saving. Deleting a fresh page-area selection instead
+              rebuilds that page as an image for exports, losing searchable text
+              and vector detail. Originals and Undo history remain in memory
+              until cleared. Keep originals and check downloads. Forms,
+              bookmarks and signatures may change or be lost. Text overlays and
+              page deletion are not secure redaction.
             </p>
           </div>
         ) : (

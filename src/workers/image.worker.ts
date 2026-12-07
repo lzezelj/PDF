@@ -13,7 +13,12 @@ scope.onmessage = async (event: MessageEvent<ImageRequest>) => {
     const request = event.data;
     if (request.action === 'redact') {
       bitmap = request.bitmap;
-      if (!bitmap.width || !bitmap.height || bitmap.width * bitmap.height > 20_000_000) throw new Error('Redaction exceeds the 20 megapixel processing limit.');
+      if (
+        !bitmap.width ||
+        !bitmap.height ||
+        bitmap.width * bitmap.height > 20_000_000
+      )
+        throw new Error('Redaction exceeds the 20 megapixel processing limit.');
       const bytes = await redactPixels(bitmap, request.points, request.color);
       scope.postMessage({ ok: true, bytes } satisfies ImageResponse, [bytes]);
       return;
@@ -45,7 +50,9 @@ scope.onmessage = async (event: MessageEvent<ImageRequest>) => {
     }
     context.translate(canvas.width / 2, canvas.height / 2);
     context.rotate((rotation * Math.PI) / 180);
-    context.drawImage(bitmap, -bitmap.width / 2, -bitmap.height / 2);
+    // A redacted export must never draw original pixels underneath the rebuilt base.
+    if (request.action !== 'encode' || !request.redaction)
+      context.drawImage(bitmap, -bitmap.width / 2, -bitmap.height / 2);
     if (
       request.action === 'encode' &&
       (request.texts?.length || request.areas?.length || request.redaction)

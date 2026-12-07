@@ -45,3 +45,25 @@ test('text boxes wrap words and long strings and preserve explicit blank lines',
   assert.deepEqual(wrapText('a\n\nb', 50, measure), ['a', '', 'b']);
   assert.deepEqual(wrapText('', 50, measure), ['']);
 });
+
+test('all added font styles match the original release and support the editor character set', () => {
+  const provenance = JSON.parse(
+    readFileSync(
+      new URL('../public/fonts/SOURCE.json', import.meta.url),
+      'utf8',
+    ),
+  );
+  for (const variant of Object.values(provenance.variants)) {
+    const bytes = readFileSync(
+      new URL(`../public/fonts/${variant.file}`, import.meta.url),
+    );
+    assert.equal(
+      createHash('sha256').update(bytes).digest('hex'),
+      variant.sha256,
+    );
+    const font = fontkit.create(bytes);
+    assert.equal(font.familyName, 'Liberation Sans');
+    for (const point of fontCoverage)
+      assert.ok(font.characterSet.includes(point), `Missing glyph ${point}`);
+  }
+});

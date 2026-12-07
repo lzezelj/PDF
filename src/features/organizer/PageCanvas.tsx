@@ -52,7 +52,10 @@ export function PageCanvas({
       onViewport?.(page.getViewport({ scale: 1, rotation: viewport.rotation }));
       target.width = Math.ceil(viewport.width);
       target.height = Math.ceil(viewport.height);
-      if (!redaction) { render = page.render({ canvas: target, viewport }); await render.promise; }
+      if (!redaction) {
+        render = page.render({ canvas: target, viewport });
+        await render.promise;
+      }
       if (texts.some((text) => text.text)) await ensureEditorFont();
       if (!active) return;
       const context = target.getContext('2d');

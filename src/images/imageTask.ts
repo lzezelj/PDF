@@ -1,8 +1,14 @@
+import type { EditorFontBytes } from '../fonts/fontTypes';
 import type { AreaOverlay, AreaPoint, TextOverlay } from '../pdf/pagePlan';
 import { getEditorFontBytes } from '../fonts/editorFont';
 export type ImageRequest =
   | { action: 'import'; file: File }
-  | { action: 'redact'; bitmap: ImageBitmap; points: AreaPoint[]; color: string }
+  | {
+      action: 'redact';
+      bitmap: ImageBitmap;
+      points: AreaPoint[];
+      color: string;
+    }
   | {
       action: 'encode';
       file?: File;
@@ -13,7 +19,7 @@ export type ImageRequest =
       texts?: TextOverlay[];
       areas?: AreaOverlay[];
       redaction?: AreaOverlay;
-      fontBytes?: Uint8Array<ArrayBuffer>;
+      fontBytes?: EditorFontBytes;
     };
 export type ImageResponse =
   { ok: true; bytes: ArrayBuffer } | { ok: false; error: string };

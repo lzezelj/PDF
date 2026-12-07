@@ -134,7 +134,7 @@ test('previews, keyboard selection, page actions, and local downloads', async ({
     .click();
   await page.keyboard.press('Escape');
   await expect(
-    editor.getByRole('group', { name: 'Save your changes?' }),
+    editor.getByRole('alertdialog', { name: 'Save your changes?' }),
   ).toBeVisible();
   await editor
     .getByRole('button', { name: 'Save changes', exact: true })
@@ -158,7 +158,7 @@ test('previews, keyboard selection, page actions, and local downloads', async ({
     .getByRole('button', { name: 'Download edited PDF', exact: true })
     .click();
   await editedDownload;
-  const edited = await readDownload(page, 'edited.pdf');
+  const edited = await readDownload(page, 'source (Edited).pdf');
   expect(edited.getPages().map((item) => item.getWidth())).toEqual([200, 400]);
   expect(edited.getPages().map((item) => item.getRotation().angle)).toEqual([
     90, 0,
@@ -346,7 +346,7 @@ test('editor drafts support undo/redo, save, discard, and clean closing', async 
   await localHistory.getByRole('button', { name: 'Redo', exact: true }).click();
   await editor.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(
-    editor.getByRole('group', { name: 'Save your changes?' }),
+    editor.getByRole('alertdialog', { name: 'Save your changes?' }),
   ).toBeVisible();
   await editor
     .getByRole('button', { name: 'Keep editing', exact: true })
@@ -377,7 +377,7 @@ test('editor drafts support undo/redo, save, discard, and clean closing', async 
     name: 'Delete page 1',
     exact: true,
   });
-  await expect(deleteQuick).toHaveCSS('color', 'rgb(180, 35, 24)');
+  await expect(deleteQuick).toHaveCSS('color', 'rgb(255, 137, 156)');
   await expect(deleteQuick.locator('svg')).toHaveCount(1);
   await page.getByRole('button', { name: 'Edit page 1', exact: true }).click();
   await editor
@@ -501,7 +501,7 @@ test('keyboard and pointer reordering are undoable and included in downloads', a
     .getByRole('button', { name: 'Download edited PDF', exact: true })
     .click();
   await pending;
-  const pdf = await readDownload(page, 'edited.pdf');
+  const pdf = await readDownload(page, 'source (Edited).pdf');
   expect(pdf.getPages().map((item) => item.getWidth())).toEqual([
     400, 300, 200,
   ]);

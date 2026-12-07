@@ -7,6 +7,9 @@ export type WorkspaceDocument = {
   file: File;
   pages: number;
   firstPageNumber?: number;
+  pageNumbers?: number[];
+  originalFile?: File;
+  originalPages?: number;
   source?: File;
   kind?: 'pdf' | 'jpg' | 'png';
 };
@@ -116,4 +119,28 @@ export function validateWorkspace(
     )
       throw new Error('Invalid deleted page.');
   }
+}
+
+export function restoreDocument(
+  plan: WorkspacePlan,
+  documentId: string,
+  originalPages?: number,
+): WorkspacePlan {
+  const edits = { ...plan.edits };
+  delete edits[documentId];
+  if (originalPages !== undefined)
+    edits[documentId] = {
+      rotations: {},
+      deleted: plan.order
+        .filter(
+          (page) =>
+            page.documentId === documentId && page.index >= originalPages,
+        )
+        .map((page) => page.index),
+    };
+  let index = 0;
+  const order = plan.order.map((page) =>
+    page.documentId === documentId ? { documentId, index: index++ } : page,
+  );
+  return { ...plan, edits, order };
 }

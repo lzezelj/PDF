@@ -33,12 +33,14 @@ export async function renderSelectionSource(
   canvas.width = Math.ceil(viewport.width);
   canvas.height = Math.ceil(viewport.height);
   const context = canvas.getContext('2d')!;
-  const task = redaction ? undefined : page.render({
-    canvas,
-    canvasContext: context,
-    viewport,
-    background: '#ffffff',
-  });
+  const task = redaction
+    ? undefined
+    : page.render({
+        canvas,
+        canvasContext: context,
+        viewport,
+        background: '#ffffff',
+      });
   const abort = () => task?.cancel();
   signal.addEventListener('abort', abort, { once: true });
   try {
