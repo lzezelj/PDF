@@ -23,6 +23,7 @@ export function PageEditor({
   disabled,
   canDelete,
   sourceName,
+  nativeImage = false,
   onClose,
   onSave,
 }: {
@@ -33,6 +34,7 @@ export function PageEditor({
   disabled: boolean;
   canDelete: boolean;
   sourceName?: string;
+  nativeImage?: boolean;
   onClose: () => void;
   onSave: (value: PageEdits) => void | Promise<boolean>;
 }) {
@@ -367,6 +369,7 @@ export function PageEditor({
           <TextBoxEditor
             key={`${index}-${draft.rotation}-${restoreVersion}`}
             document={document}
+            nativeImage={nativeImage}
             index={index}
             rotation={draft.rotation}
             texts={draft.texts}

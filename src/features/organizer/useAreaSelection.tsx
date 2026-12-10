@@ -21,6 +21,7 @@ import { IconButton } from '../../shared/IconButton';
 
 type Viewport = ReturnType<PDFPageProxy['getViewport']>;
 type Props = {
+  nativeImage: boolean;
   document: PDFDocumentProxy;
   index: number;
   rotation: number;
@@ -188,13 +189,20 @@ export function useAreaSelection(props: Props) {
         p.areas,
         controller.signal,
         p.redaction,
+        p.nativeImage,
       );
       if (sample) {
         const data = source
           .getContext('2d')!
           .getImageData(
-            Math.min(source.width - 1, Math.floor((sample.x * 150) / 72)),
-            Math.min(source.height - 1, Math.floor((sample.y * 150) / 72)),
+            Math.min(
+              source.width - 1,
+              Math.floor((sample.x * source.width) / p.viewport!.width),
+            ),
+            Math.min(
+              source.height - 1,
+              Math.floor((sample.y * source.height) / p.viewport!.height),
+            ),
             1,
             1,
           ).data;
@@ -292,10 +300,14 @@ export function useAreaSelection(props: Props) {
         p.areas,
         controller.signal,
         p.redaction,
+        p.nativeImage,
       );
       const points = selected.points.map((p) => {
         const v = toView(viewport, p);
-        return { x: (v.x * 150) / 72, y: (v.y * 150) / 72 };
+        return {
+          x: (v.x * source!.width) / viewport.width,
+          y: (v.y * source!.height) / viewport.height,
+        };
       });
       const bytes = await imageTask(
         {
@@ -1230,10 +1242,13 @@ export function useAreaSelection(props: Props) {
     >
       <h3 id="redact-title">Redact this area?</h3>
       <p id="redact-description">
-        This page will become an image at 150 DPI. Selected pixels will be
-        replaced with the clear colour. Exports will contain only the rebuilt
-        page, without its original text, links or vector content. The original
-        file and Undo history remain in memory until cleared.
+        {props.nativeImage
+          ? 'This image will be rebuilt at its original resolution.'
+          : 'This page will become an image at 150 DPI.'}{' '}
+        Selected pixels will be replaced with the clear colour. Exports will
+        contain only the rebuilt page, without its original text, links or
+        vector content. The original file and Undo history remain in memory
+        until cleared.
       </p>
       <div className="page-toolbar">
         <button

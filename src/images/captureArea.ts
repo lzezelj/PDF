@@ -4,7 +4,7 @@ import { paintText } from './paintText';
 import { paintAreas } from './paintAreas';
 import { ensureEditorFont } from '../fonts/editorFont';
 
-// Capture at a fixed 150 DPI, independently of editor zoom or screen density.
+// PDFs use 150 DPI; imported images keep one source pixel per PDF point.
 export async function renderSelectionSource(
   document: PDFDocumentProxy,
   index: number,
@@ -13,6 +13,7 @@ export async function renderSelectionSource(
   areas: AreaOverlay[],
   signal: AbortSignal,
   redaction?: AreaOverlay,
+  nativeImage = false,
 ) {
   const page = await document.getPage(index + 1);
   if (signal.aborted) {
@@ -20,14 +21,16 @@ export async function renderSelectionSource(
     signal.throwIfAborted();
   }
   const viewport = page.getViewport({
-    scale: 150 / 72,
+    scale: nativeImage ? 1 : 150 / 72,
     rotation: (page.rotate + rotation) % 360,
   });
   const canvas = globalThis.document.createElement('canvas');
   if (Math.ceil(viewport.width) * Math.ceil(viewport.height) > 20_000_000) {
     page.cleanup();
     throw new Error(
-      'This page exceeds the 20 megapixel selection limit at 150 DPI.',
+      nativeImage
+        ? 'This image exceeds the 20 megapixel selection limit.'
+        : 'This page exceeds the 20 megapixel selection limit at 150 DPI.',
     );
   }
   canvas.width = Math.ceil(viewport.width);
@@ -78,9 +81,10 @@ export async function captureArea(
   if (width < 2 || height < 2)
     throw new Error('Draw a selection at least 2 points wide and high.');
   const canvas = globalThis.document.createElement('canvas');
-  const ratio = 150 / 72;
-  canvas.width = Math.ceil(width * ratio);
-  canvas.height = Math.ceil(height * ratio);
+  const scaleX = source.width / viewport.width;
+  const scaleY = source.height / viewport.height;
+  canvas.width = Math.ceil(width * scaleX);
+  canvas.height = Math.ceil(height * scaleY);
   try {
     const context = canvas.getContext('2d')!;
     context.scale(canvas.width / width, canvas.height / height);
@@ -94,10 +98,10 @@ export async function captureArea(
     context.clip();
     context.drawImage(
       source,
-      left * ratio,
-      top * ratio,
-      width * ratio,
-      height * ratio,
+      left * scaleX,
+      top * scaleY,
+      width * scaleX,
+      height * scaleY,
       0,
       0,
       width,

@@ -37,6 +37,11 @@ for (const origin of ['http://127.0.0.1:4173', 'http://127.0.0.1:4174']) {
       await expect(
         modal.getByRole('heading', { name: heading, exact: true }),
       ).toBeVisible();
+      if (label === 'Impressum') {
+        await expect(modal).toContainText(
+          'imported JPG/PNG images at their original pixel resolution',
+        );
+      }
       if (label === 'Privacy') {
         await expect(modal).toContainText(
           'does not read clipboard contents in the background',

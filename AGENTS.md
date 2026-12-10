@@ -43,6 +43,8 @@ Use React, TypeScript, Vite, and Prettier. Introduce pdf-lib for manipulation wh
 
 ## Roadmap
 
+- Selection capture, colour sampling and raster redaction use native pixel resolution for imported JPG/PNG sources (one pixel per working PDF point), rather than upscaling them to 150 DPI. PDF sources retain 150 DPI. Both paths retain the 20-megapixel safeguard; selection geometry and exports must use the actual capture dimensions.
+
 1. Foundation, file selection and dropping, validation, merging, splitting, extraction, deletion, rotation, local downloads.
 2. Previews, thumbnails, document/page reordering, combining selected pages, image conversions, undo/redo, memory improvements.
 3. Overlay editor: text, images, highlighting, drawing, shapes, handwritten signatures, watermarks, and form filling. Compression is tentatively here and may move to Phase 2 after discussion of scope and tradeoffs.

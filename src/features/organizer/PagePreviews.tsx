@@ -291,6 +291,9 @@ export function PagePreviews({
         <PageEditor
           key={pageKey(editing)}
           document={editingPreview}
+          nativeImage={['jpg', 'png'].includes(
+            byId.get(editing.documentId)!.kind ?? 'pdf',
+          )}
           index={editing.index}
           pageNumber={numberOf(editing)}
           sourceName={documentName(byId.get(editing.documentId)!)}

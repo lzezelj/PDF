@@ -40,6 +40,7 @@ type Gesture = {
   handle?: ResizeHandle;
 };
 type Props = {
+  nativeImage?: boolean;
   document: PDFDocumentProxy;
   index: number;
   rotation: number;
@@ -55,6 +56,7 @@ type Props = {
 const ascent = 0.95;
 
 export function TextBoxEditor({
+  nativeImage = false,
   document,
   index,
   rotation,
@@ -98,6 +100,7 @@ export function TextBoxEditor({
   const gesture = useRef<Gesture | null>(null);
   const focusNew = useRef<string | null>(null);
   const areaSelection = useAreaSelection({
+    nativeImage,
     document,
     index,
     rotation,
